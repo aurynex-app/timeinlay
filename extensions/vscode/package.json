@@ -1,0 +1,69 @@
+{
+  "name": "timeinlay-prototype",
+  "displayName": "TimeInlay 試作",
+  "description": "試験用ファイルとWindows・macOSで登録したプロジェクトのTimeInlay計測を提供します。",
+  "publisher": "timeinlay",
+  "version": "0.0.1",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "virtualWorkspaces": false
+  },
+  "main": "./out/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "configuration": {
+      "title": "TimeInlay",
+      "properties": {
+        "timeinlay.autoStart": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "以前に計測実行ファイルを選んでいれば、VS Codeの次回起動時からプロジェクト計測を開始します。"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "timeinlay.startPrototype",
+        "category": "TimeInlay",
+        "title": "試作計測を開始"
+      },
+      {
+        "command": "timeinlay.openFixture",
+        "category": "TimeInlay",
+        "title": "試験ファイルを開く"
+      },
+      {
+        "command": "timeinlay.stopPrototype",
+        "category": "TimeInlay",
+        "title": "試作計測を終了"
+      },
+      {
+        "command": "timeinlay.startCatalogRecording",
+        "category": "TimeInlay",
+        "title": "プロジェクトの計測を開始",
+        "enablement": "isWindows || isMac"
+      },
+      {
+        "command": "timeinlay.stopCatalogRecording",
+        "category": "TimeInlay",
+        "title": "プロジェクトの計測を終了",
+        "enablement": "isWindows || isMac"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "compile": "tsc",
+    "test:windows": "npm run compile && node --test tests/windows-observation.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.100.0",
+    "typescript": "~5.9.3"
+  }
+}

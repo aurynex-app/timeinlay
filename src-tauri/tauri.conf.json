@@ -1,0 +1,29 @@
+{
+  "productName": "TimeInlay",
+  "version": "0.1.0",
+  "identifier": "com.timeinlay.report",
+  "build": {
+    "frontendDist": "../report-ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": ["report-window"]
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "TimeInlay",
+        "width": 900,
+        "height": 720,
+        "minWidth": 390,
+        "minHeight": 520
+      }
+    ]
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}

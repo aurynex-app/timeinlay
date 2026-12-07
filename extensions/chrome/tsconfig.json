@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Node16",
+    "moduleDetection": "legacy",
+    "rootDir": "src",
+    "outDir": "out",
+    "strict": true,
+    "noEmitOnError": true,
+    "types": ["chrome"]
+  },
+  "include": ["src/**/*.ts"]
+}

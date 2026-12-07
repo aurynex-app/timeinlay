@@ -1,0 +1,103 @@
+# macOS の試作ビルド、開発用ウィンドウの起動、検査をまとめる。
+
+CODE ?= code
+SWIFT_TARGET ?=
+OBSERVATION_SOURCE_DIR := tools/macos-observation
+CONSOLE_SESSION_SOURCE := $(OBSERVATION_SOURCE_DIR)/ConsoleSession.swift
+OBSERVATION_PROBE := target/macos/timeinlay-observation-probe
+TERMINAL_SOURCE_DIR := tools/macos-terminal-observation
+TERMINAL_PROBE := target/macos/timeinlay-terminal-probe
+TERMINAL_OBSERVER := target/debug/timeinlay-terminal-macos-observer
+TERMINAL_SOURCES := $(TERMINAL_SOURCE_DIR)/main.swift $(TERMINAL_SOURCE_DIR)/TerminalApplication.swift $(TERMINAL_SOURCE_DIR)/TerminalShell.swift $(TERMINAL_SOURCE_DIR)/CatalogStream.swift $(CONSOLE_SESSION_SOURCE)
+TERMINAL_HEADERS := $(TERMINAL_SOURCE_DIR)/CatalogProcess.h $(OBSERVATION_SOURCE_DIR)/InputAge.h
+CHROME_OBSERVER_SOURCE := tools/macos-chrome-observation/main.swift
+CHROME_OBSERVER := target/debug/timeinlay-chrome-macos-observer
+
+.PHONY: build debug check extension-deps chrome-build chrome-check chrome-deps chrome-record-build chrome-record-check chrome-host-manifest observe observe-build observe-terminal observe-terminal-build recording-tools report report-build report-check report-compile release release-app release-extensions release-deps release-observers
+
+build: extension-deps recording-tools
+	npm --prefix extensions/vscode run compile
+
+recording-tools: $(CHROME_OBSERVER) $(TERMINAL_OBSERVER)
+	cargo build --locked --target-dir target --bins
+
+debug: build
+	$(CODE) --new-window --user-data-dir="$(CURDIR)/target/vscode-macos-trial" --extensions-dir="$(CURDIR)/target/vscode-macos-extensions" --extensionDevelopmentPath="$(CURDIR)/extensions/vscode"
+
+check: extension-deps chrome-check
+	cargo fmt --check
+	cargo clippy --locked --all-targets -- -D warnings
+	cargo test --locked
+	npm --prefix extensions/vscode run check
+
+extension-deps:
+	npm --prefix extensions/vscode ci
+
+chrome-build: chrome-deps
+	npm --prefix extensions/chrome run compile
+
+chrome-check: chrome-deps
+	npm --prefix extensions/chrome run check
+	npm --prefix extensions/chrome test
+
+chrome-deps:
+	npm --prefix extensions/chrome ci
+
+chrome-record-build: chrome-build $(CHROME_OBSERVER)
+	cargo build --locked --target-dir target --bin timeinlay-chrome-host
+
+chrome-record-check: $(CHROME_OBSERVER)
+	cargo test --locked --bin timeinlay-chrome-host --test chrome_native_trial
+
+$(CHROME_OBSERVER): $(CHROME_OBSERVER_SOURCE) $(CONSOLE_SESSION_SOURCE) $(OBSERVATION_SOURCE_DIR)/InputAge.h Makefile.mac
+	mkdir -p "$(@D)"
+	xcrun --sdk macosx swiftc $(SWIFT_TARGET) -import-objc-header "$(OBSERVATION_SOURCE_DIR)/InputAge.h" "$<" "$(CONSOLE_SESSION_SOURCE)" -framework AppKit -framework CoreGraphics -framework ApplicationServices -framework IOKit -o "$@"
+
+chrome-host-manifest:
+	node tools/chrome-trial/create-manifest.mjs "$(CHROME_EXTENSION_ID)"
+
+report: report-compile recording-tools
+	cargo run --locked --manifest-path src-tauri/Cargo.toml --target-dir target
+
+report-build: report-compile recording-tools
+	cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir target
+
+report-check: report-compile
+	npm --prefix report-ui run check
+	cargo fmt --manifest-path src-tauri/Cargo.toml --check
+	cargo clippy --locked --manifest-path src-tauri/Cargo.toml --target-dir target --all-targets -- -D warnings
+
+report-compile:
+	npm --prefix report-ui ci
+	npm --prefix report-ui run compile
+
+release: release-app release-extensions
+
+release-app: report-compile release-deps
+	node tools/release/build.mjs app
+
+release-extensions: extension-deps chrome-deps release-deps
+	node tools/release/build.mjs extensions
+
+release-deps:
+	npm --prefix tools/release ci --ignore-scripts
+
+release-observers: $(CHROME_OBSERVER) $(TERMINAL_OBSERVER)
+
+observe: observe-build
+	"$(OBSERVATION_PROBE)"
+
+observe-build: $(OBSERVATION_PROBE)
+
+$(OBSERVATION_PROBE): $(OBSERVATION_SOURCE_DIR)/main.swift $(OBSERVATION_SOURCE_DIR)/InputAge.h Makefile.mac
+	mkdir -p "$(@D)"
+	xcrun --sdk macosx swiftc -import-objc-header "$(OBSERVATION_SOURCE_DIR)/InputAge.h" "$<" -framework CoreGraphics -o "$@"
+
+observe-terminal: observe-terminal-build
+	"$(TERMINAL_PROBE)"
+
+observe-terminal-build: $(TERMINAL_PROBE)
+
+$(TERMINAL_PROBE) $(TERMINAL_OBSERVER): $(TERMINAL_SOURCES) $(TERMINAL_HEADERS) $(TERMINAL_SOURCE_DIR)/Info.plist Makefile.mac
+	mkdir -p "$(@D)"
+	xcrun --sdk macosx swiftc $(SWIFT_TARGET) -import-objc-header "$(TERMINAL_SOURCE_DIR)/CatalogProcess.h" $(foreach source,$(TERMINAL_SOURCES),"$(source)") -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$(TERMINAL_SOURCE_DIR)/Info.plist" -framework AppKit -framework CoreServices -framework CoreGraphics -framework ApplicationServices -framework IOKit -o "$@"

@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>TimeInlay</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <main class="report">
+      <p class="brand">TimeInlay</p>
+      <p id="startup-status" class="status" role="status">初回設定の状態を確認しています。</p>
+      <button id="retry-startup" type="button" class="secondary" hidden>再試行</button>
+      <nav id="app-navigation" class="app-navigation" aria-label="画面の切り替え" hidden>
+        <button id="show-setup" type="button" hidden>初回設定</button>
+        <button id="show-history" type="button">記録</button>
+        <button id="show-unassigned" type="button">未分類</button>
+        <button id="show-report" type="button">集計</button>
+        <button id="show-catalog" type="button">プロジェクト・計測対象</button>
+        <button id="show-settings" type="button">設定</button>
+      </nav>
+
+      <section id="setup-view" aria-labelledby="setup-heading" hidden>
+        <header class="report-header">
+          <h1 id="setup-heading" tabindex="-1">初回設定</h1>
+        </header>
+        <div class="setup-layout">
+          <section class="panel setup-step" aria-labelledby="setup-catalog-heading">
+            <h2 id="setup-catalog-heading">プロジェクト・計測対象</h2>
+            <p>プロジェクトを作成し、計測対象のルールを登録します。</p>
+            <button id="setup-open-catalog" type="button" class="secondary">プロジェクト・計測対象を開く</button>
+          </section>
+          <section class="panel setup-step" aria-labelledby="setup-settings-heading">
+            <h2 id="setup-settings-heading">設定</h2>
+            <p>集計のタイムゾーンや、ログイン時の起動を設定できます。</p>
+            <button id="setup-open-settings" type="button" class="secondary">設定を開く</button>
+          </section>
+          <section class="panel setup-source" aria-labelledby="setup-source-heading">
+            <h2 id="setup-source-heading">計測元</h2>
+            <div id="setup-recording-sources"></div>
+          </section>
+        </div>
+        <div class="setup-footer">
+          <p class="subtle">プロジェクトの登録や計測元の接続は、初回設定の完了後も行えます。</p>
+          <div class="form-actions">
+            <button id="setup-open-history" type="button" class="secondary">記録を開く</button>
+            <button id="complete-setup" type="button">初回設定を完了</button>
+          </div>
+          <p id="setup-complete-status" class="status" role="status"></p>
+        </div>
+      </section>
+
+      <section id="history-view" aria-labelledby="history-heading" hidden>
+        <header class="report-header">
+          <div>
+            <h1 id="history-heading" tabindex="-1">記録</h1>
+            <p id="history-time-zone" class="subtle"></p>
+          </div>
+          <div class="form-actions">
+            <button id="refresh-history" type="button" class="secondary">更新</button>
+            <button id="new-recording" type="button" disabled>手動記録を追加</button>
+          </div>
+        </header>
+        <section id="recording-status" class="panel recording-status" aria-labelledby="recording-status-heading">
+          <div class="panel-header">
+            <h2 id="recording-status-heading">プロジェクト計測</h2>
+            <div class="form-actions">
+              <p id="recording-status-state" role="status">確認中</p>
+              <button id="show-recording-source-settings" type="button" class="secondary">計測元の設定</button>
+            </div>
+          </div>
+          <dl id="recording-status-timer" class="recording-status-timer" hidden>
+            <dt>途中保存時点の経過時間</dt>
+            <dd id="recording-status-elapsed"></dd>
+          </dl>
+        </section>
+        <div class="history-modes" role="group" aria-label="記録の表示">
+          <button id="show-current-recordings" type="button" class="secondary" aria-pressed="true">確定済み</button>
+          <button id="show-deleted-recordings" type="button" class="secondary" aria-pressed="false">削除済み</button>
+        </div>
+        <p id="recording-save-status" class="status" role="status"></p>
+        <p id="history-status" class="status" role="status"></p>
+        <p id="history-empty" class="panel" role="status" hidden>確定済みの記録はありません。</p>
+        <ol id="history-rows" class="history-list" role="list" aria-label="確定済みの記録" hidden></ol>
+        <div class="history-footer">
+          <button id="more-history" type="button" class="secondary" hidden>さらに表示</button>
+          <p id="history-page-status" class="status" role="status"></p>
+        </div>
+
+        <dialog id="recording-dialog" class="recording-dialog" aria-labelledby="recording-form-heading">
+          <h2 id="recording-form-heading">手動記録を追加</h2>
+          <p id="recording-form-time-zone" class="subtle"></p>
+          <form id="recording-form" class="catalog-form" novalidate>
+            <fieldset id="recording-fields">
+              <div class="recording-period">
+                <div class="form-field">
+                  <label for="recording-started-at">開始時刻</label>
+                  <input id="recording-started-at" type="datetime-local" step="60" required
+                    aria-describedby="recording-form-time-zone recording-start-error" autofocus>
+                  <p id="recording-start-error" class="field-error" hidden></p>
+                  <div id="recording-start-occurrence-field" class="form-field" hidden>
+                    <label for="recording-start-occurrence">開始時刻の指定</label>
+                    <select id="recording-start-occurrence" aria-describedby="recording-start-occurrence-error">
+                      <option value="">選択してください</option>
+                      <option value="earlier">先に現れる時刻</option>
+                      <option value="later">後に現れる時刻</option>
+                    </select>
+                    <p id="recording-start-occurrence-error" class="field-error" hidden></p>
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label for="recording-ended-at">終了時刻</label>
+                  <input id="recording-ended-at" type="datetime-local" step="60" required
+                    aria-describedby="recording-form-time-zone recording-end-error">
+                  <p id="recording-end-error" class="field-error" hidden></p>
+                  <div id="recording-end-occurrence-field" class="form-field" hidden>
+                    <label for="recording-end-occurrence">終了時刻の指定</label>
+                    <select id="recording-end-occurrence" aria-describedby="recording-end-occurrence-error">
+                      <option value="">選択してください</option>
+                      <option value="earlier">先に現れる時刻</option>
+                      <option value="later">後に現れる時刻</option>
+                    </select>
+                    <p id="recording-end-occurrence-error" class="field-error" hidden></p>
+                  </div>
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="recording-project">プロジェクト</label>
+                <select id="recording-project" aria-describedby="recording-project-error">
+                  <option value="">未分類</option>
+                </select>
+                <p id="recording-project-error" class="field-error" hidden></p>
+                <button id="retry-recording-projects" type="button" class="secondary" hidden>プロジェクトを再読み込み</button>
+              </div>
+              <div id="recording-observed-target" hidden>
+                <p class="subtle">計測対象</p>
+                <p id="recording-observed-value" class="target-value"></p>
+              </div>
+              <div id="recording-target-fields" class="document-fields">
+                <div class="form-field">
+                  <label for="recording-target-kind">対象</label>
+                  <select id="recording-target-kind">
+                    <option value="">指定なし</option>
+                    <option value="vscode_file">VS Code のファイル</option>
+                    <option value="terminal_folder">ターミナルの作業フォルダー</option>
+                    <option value="google_document">Chrome の Google 文書</option>
+                  </select>
+                </div>
+                <div id="recording-path-fields" class="form-field" hidden>
+                  <label for="recording-target-path">絶対パス</label>
+                  <input id="recording-target-path" type="text" autocomplete="off" spellcheck="false"
+                    aria-describedby="recording-path-error">
+                  <p id="recording-path-error" class="field-error" hidden></p>
+                </div>
+                <div id="recording-document-fields" class="document-fields" hidden>
+                  <div class="form-field">
+                    <label for="recording-target-service">サービス</label>
+                    <select id="recording-target-service">
+                      <option value="docs">Google ドキュメント</option>
+                      <option value="sheets">Google スプレッドシート</option>
+                      <option value="slides">Google スライド</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="recording-document-id">文書 ID</label>
+                    <input id="recording-document-id" type="text" autocomplete="off" spellcheck="false"
+                      aria-describedby="recording-document-error">
+                    <p id="recording-document-error" class="field-error" hidden></p>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+            <p id="recording-form-status" class="status" role="status"></p>
+            <div class="form-actions">
+              <button id="cancel-recording" type="button" class="secondary">キャンセル</button>
+              <button id="save-recording" type="submit">記録を保存</button>
+            </div>
+          </form>
+        </dialog>
+        <dialog id="recording-revisions-dialog" class="recording-dialog" aria-labelledby="recording-revisions-heading">
+          <h2 id="recording-revisions-heading" tabindex="-1" autofocus>記録の変更履歴</h2>
+          <p id="recording-revisions-time-zone" class="subtle"></p>
+          <p id="recording-revisions-status" class="status" role="status"></p>
+          <ol id="recording-revisions-list" class="revision-list" role="list"></ol>
+          <div class="form-actions">
+            <button id="close-recording-revisions" type="button" class="secondary">閉じる</button>
+          </div>
+        </dialog>
+        <dialog id="purge-recording-dialog" class="recording-dialog" aria-labelledby="purge-recording-heading"
+          aria-describedby="purge-recording-warning">
+          <h2 id="purge-recording-heading">記録を完全削除しますか</h2>
+          <p id="purge-recording-warning">記録とその変更履歴を削除します。完全削除した記録は復元できません。</p>
+          <div id="purge-recording-details"></div>
+          <p id="purge-recording-status" class="status" role="status"></p>
+          <div class="form-actions">
+            <button id="cancel-purge-recording" type="button" class="secondary" autofocus>キャンセル</button>
+            <button id="confirm-purge-recording" type="button" class="danger">完全削除する</button>
+          </div>
+        </dialog>
+      </section>
+
+      <section id="unassigned-view" aria-labelledby="unassigned-heading" hidden>
+        <header class="report-header">
+          <div>
+            <h1 id="unassigned-heading" tabindex="-1">未分類</h1>
+            <p id="unassigned-time-zone" class="subtle"></p>
+          </div>
+          <button id="refresh-unassigned" type="button" class="secondary">更新</button>
+        </header>
+        <form id="unassigned-form" class="panel assignment-form" hidden>
+          <div class="form-field">
+            <label for="unassigned-project">振り分け先のプロジェクト</label>
+            <select id="unassigned-project" aria-describedby="unassigned-project-status" disabled>
+              <option value="">プロジェクトを選択</option>
+            </select>
+          </div>
+          <div class="form-actions">
+            <p id="unassigned-selection-status" class="subtle" role="status">選択 0件</p>
+            <button id="assign-unassigned" type="submit" aria-disabled="true">振り分ける</button>
+          </div>
+          <p id="unassigned-project-status" class="status" role="status"></p>
+          <button id="retry-unassigned-projects" type="button" class="secondary" hidden>プロジェクトを再読み込み</button>
+        </form>
+        <p id="unassigned-assignment-status" class="status" role="status"></p>
+        <p id="unassigned-status" class="status" role="status"></p>
+        <p id="unassigned-empty" class="panel" role="status" hidden>未分類の記録はありません。</p>
+        <ul id="unassigned-groups" class="history-list" role="list" aria-label="未分類の記録" hidden></ul>
+        <div class="history-footer">
+          <button id="more-unassigned" type="button" class="secondary" hidden>さらに表示</button>
+          <p id="unassigned-page-status" class="status" role="status"></p>
+        </div>
+      </section>
+
+      <section id="report-view" aria-labelledby="report-heading" hidden>
+        <header class="report-header">
+          <h1 id="report-heading" tabindex="-1">作業時間の集計</h1>
+          <button id="save-csv" type="button" class="secondary" disabled>CSVを保存</button>
+        </header>
+        <form id="report-filters" class="panel report-filters" novalidate>
+          <fieldset id="report-filter-fields" disabled>
+            <div class="report-period-fields">
+              <div class="form-field">
+                <label for="report-from-date">開始日</label>
+                <input id="report-from-date" type="date" required aria-describedby="report-from-error">
+                <p id="report-from-error" class="field-error" hidden></p>
+              </div>
+              <div class="form-field">
+                <label for="report-through-date">終了日（当日を含む）</label>
+                <input id="report-through-date" type="date" required aria-describedby="report-through-error">
+                <p id="report-through-error" class="field-error" hidden></p>
+              </div>
+              <div class="form-field">
+                <label for="report-time-zone">タイムゾーン（IANA）</label>
+                <input id="report-time-zone" type="text" autocomplete="off" spellcheck="false" placeholder="Asia/Tokyo"
+                  required aria-describedby="report-zone-error">
+                <p id="report-zone-error" class="field-error" hidden></p>
+              </div>
+            </div>
+            <fieldset class="report-project-fields">
+              <legend>集計するプロジェクト</legend>
+              <p id="no-report-projects" class="subtle" hidden>登録されたプロジェクトはありません。</p>
+              <div id="report-projects"></div>
+            </fieldset>
+          </fieldset>
+          <div class="form-actions">
+            <button id="update-report" type="submit" disabled>集計を更新</button>
+            <button id="retry-report-options" type="button" class="secondary" hidden>集計条件を再読み込み</button>
+          </div>
+        </form>
+        <p id="status" class="status" role="status"></p>
+        <p id="report-csv-status" class="status" role="status"></p>
+
+        <div id="report-content" hidden>
+          <p id="report-stale" class="status report-stale" hidden>前回の集計結果を表示しています。</p>
+          <section class="overview" aria-labelledby="actual-title">
+            <div>
+              <h2 id="actual-title">実作業時間</h2>
+              <p id="actual-time" class="metric"></p>
+              <p class="metric-note">重複した時間は1回だけ集計</p>
+            </div>
+            <dl class="period">
+              <div><dt>集計期間</dt><dd id="date-range"></dd></div>
+              <div><dt>タイムゾーン</dt><dd id="time-zone"></dd></div>
+            </dl>
+          </section>
+          <section class="panel report-unassigned" aria-labelledby="report-unassigned-heading">
+            <h2 id="report-unassigned-heading">未分類の記録</h2>
+            <p id="unassigned-count"></p>
+          </section>
+          <div class="breakdown">
+            <section class="panel" aria-labelledby="project-title">
+              <h2 id="project-title">プロジェクト別工数</h2>
+              <p id="report-no-project-totals" class="subtle" hidden>プロジェクトが選択されていません。</p>
+              <table id="report-project-table" aria-labelledby="project-title">
+                <thead><tr><th scope="col">プロジェクト</th><th scope="col">工数</th></tr></thead>
+                <tbody id="project-rows"></tbody>
+              </table>
+            </section>
+            <section class="panel" aria-labelledby="daily-title">
+              <h2 id="daily-title">日別の実作業時間</h2>
+              <table aria-labelledby="daily-title">
+                <thead><tr><th scope="col">日付</th><th scope="col">実作業時間</th></tr></thead>
+                <tbody id="daily-rows"></tbody>
+              </table>
+            </section>
+          </div>
+          <details id="report-interval-details" class="panel">
+            <summary>区間明細</summary>
+            <p class="subtle">期間をまたぐ区間は、集計期間内の部分を表示します。</p>
+            <p id="report-interval-status" class="status" role="status"></p>
+            <ol id="report-interval-rows" class="history-list" role="list" aria-label="集計の区間明細"></ol>
+            <div class="row-actions">
+              <button id="report-interval-more" type="button" class="secondary" hidden>さらに表示</button>
+              <button id="report-interval-retry" type="button" class="secondary" hidden>再試行</button>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section id="catalog-view" aria-labelledby="catalog-heading" hidden>
+        <header class="report-header">
+          <h1 id="catalog-heading" tabindex="-1">プロジェクト・計測対象</h1>
+        </header>
+        <div id="catalog-load" class="catalog-load">
+          <p id="catalog-status" class="status" role="status"></p>
+          <button id="retry-catalog" type="button" class="secondary" hidden>再読み込み</button>
+        </div>
+
+        <div id="catalog-content" class="catalog-layout" hidden>
+          <section class="panel" aria-labelledby="catalog-project-list-heading">
+            <div class="panel-header">
+              <h2 id="catalog-project-list-heading">プロジェクト一覧</h2>
+              <button id="new-project" type="button" class="secondary">新規プロジェクト</button>
+            </div>
+            <p id="no-projects" class="subtle" hidden>登録されたプロジェクトはありません。</p>
+            <ul id="catalog-projects" class="catalog-list"></ul>
+          </section>
+
+          <div class="catalog-details">
+            <section class="panel" aria-labelledby="project-form-heading">
+              <h2 id="project-form-heading">プロジェクトを作成</h2>
+              <form id="project-form" class="catalog-form" novalidate>
+                <fieldset id="project-fields">
+                  <div class="form-field">
+                    <label for="project-name">プロジェクト名</label>
+                    <input id="project-name" type="text" autocomplete="off" required aria-describedby="project-name-error">
+                    <p id="project-name-error" class="field-error" hidden></p>
+                  </div>
+                  <div class="project-options">
+                    <div class="form-field">
+                      <label for="project-state">プロジェクトの状態</label>
+                      <select id="project-state">
+                        <option value="ongoing">進行中</option>
+                        <option value="finished">終了</option>
+                      </select>
+                    </div>
+                    <label class="checkbox-field" for="project-tracking">
+                      <input id="project-tracking" type="checkbox">
+                      自動計測を有効にする
+                    </label>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit">プロジェクトを保存</button>
+                  </div>
+                </fieldset>
+                <p id="project-status" class="status" role="status"></p>
+              </form>
+            </section>
+
+            <section id="target-panel" class="panel" aria-labelledby="target-list-heading" hidden>
+              <div class="panel-header">
+                <h2 id="target-list-heading">計測対象</h2>
+                <button id="new-target" type="button" class="secondary">対象を追加</button>
+              </div>
+              <p id="no-targets" class="subtle" hidden>このプロジェクトには計測対象がありません。</p>
+              <ul id="catalog-targets" class="catalog-list"></ul>
+              <form id="target-form" class="catalog-form target-form" aria-labelledby="target-form-heading" novalidate hidden>
+                <h3 id="target-form-heading">計測対象を追加</h3>
+                <fieldset id="target-fields">
+                  <div class="form-field">
+                    <label for="target-kind">対象の種類</label>
+                    <select id="target-kind">
+                      <option value="vscode_file">VS Code のファイル</option>
+                      <option value="vscode_folder">VS Code のフォルダー</option>
+                      <option value="terminal_folder">ターミナルの作業フォルダー</option>
+                      <option value="google_document">Chrome の Google 文書</option>
+                    </select>
+                  </div>
+                  <div id="target-path-fields" class="form-field">
+                    <label for="target-path">絶対パス</label>
+                    <input id="target-path" type="text" autocomplete="off" spellcheck="false" aria-describedby="target-path-error">
+                    <p id="target-path-error" class="field-error" hidden></p>
+                  </div>
+                  <div id="target-document-fields" class="document-fields" hidden>
+                    <div class="form-field">
+                      <label for="target-service">サービス</label>
+                      <select id="target-service">
+                        <option value="docs">Google ドキュメント</option>
+                        <option value="sheets">Google スプレッドシート</option>
+                        <option value="slides">Google スライド</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="target-document">文書 ID</label>
+                      <input id="target-document" type="text" autocomplete="off" spellcheck="false" aria-describedby="target-document-error">
+                      <p id="target-document-error" class="field-error" hidden></p>
+                    </div>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit">対象を保存</button>
+                    <button id="cancel-target" type="button" class="secondary">キャンセル</button>
+                  </div>
+                </fieldset>
+                <p id="target-form-status" class="status" role="status"></p>
+              </form>
+              <p id="target-status" class="status" role="status"></p>
+            </section>
+          </div>
+        </div>
+
+        <dialog id="remove-target-dialog" aria-labelledby="remove-target-heading" aria-describedby="remove-target-value">
+          <h2 id="remove-target-heading">計測対象を削除しますか</h2>
+          <p id="remove-target-value" class="target-value"></p>
+          <div class="form-actions">
+            <button id="cancel-remove-target" class="secondary" type="button" autofocus>キャンセル</button>
+            <button id="confirm-remove-target" class="danger" type="button">削除する</button>
+          </div>
+        </dialog>
+      </section>
+
+      <section id="settings-view" aria-labelledby="settings-heading" hidden>
+        <header class="report-header">
+          <h1 id="settings-heading" tabindex="-1">設定</h1>
+          <button id="refresh-settings" type="button" class="secondary">更新</button>
+        </header>
+        <section class="panel settings-recording-sources" aria-labelledby="settings-recording-sources-heading">
+          <h2 id="settings-recording-sources-heading" tabindex="-1">計測元</h2>
+          <div id="settings-recording-sources"></div>
+        </section>
+        <form id="application-settings-form" class="panel catalog-form application-settings" novalidate>
+          <fieldset id="settings-fields" disabled>
+            <div class="form-field">
+              <label for="settings-time-zone">集計のタイムゾーン（IANA）</label>
+              <input id="settings-time-zone" type="text" autocomplete="off" spellcheck="false" placeholder="Asia/Tokyo"
+                required aria-describedby="settings-zone-error">
+              <p id="settings-zone-error" class="field-error" hidden></p>
+            </div>
+            <section id="settings-windows-idle" class="settings-source" aria-labelledby="settings-windows-heading" hidden>
+              <h2 id="settings-windows-heading">プロジェクト計測</h2>
+              <div class="form-field">
+                <label for="settings-idle-threshold">無操作のしきい値（秒）</label>
+                <input id="settings-idle-threshold" type="number" inputmode="numeric" min="1" max="2147483" step="1"
+                  aria-describedby="settings-idle-note settings-idle-error">
+                <p id="settings-idle-error" class="field-error" hidden></p>
+                <p id="settings-idle-note" class="subtle">次回のプロジェクト計測の開始時に反映されます。</p>
+              </div>
+            </section>
+          </fieldset>
+          <div class="form-actions">
+            <button id="save-settings" type="submit" disabled>設定を保存</button>
+          </div>
+        </form>
+        <p id="settings-status" class="status" role="status"></p>
+        <section id="login-startup" class="panel login-startup" aria-labelledby="login-startup-heading">
+          <div class="panel-header">
+            <h2 id="login-startup-heading">ログイン時に起動</h2>
+            <p id="login-startup-state" class="subtle" aria-live="polite">確認待ち</p>
+          </div>
+          <p class="subtle">バックグラウンドで起動し、常駐メニューから画面を開けます。</p>
+          <div class="form-actions">
+            <button id="toggle-login-startup" type="button" hidden disabled>登録する</button>
+            <button id="refresh-login-startup" type="button" class="secondary">登録状態を更新</button>
+          </div>
+          <p id="login-startup-status" class="status" role="status"></p>
+        </section>
+      </section>
+    </main>
+    <template id="recording-sources-template">
+      <p class="status" data-source-unavailable role="status">計測元の対応状況を確認しています。</p>
+      <ul class="recording-sources" data-source-list role="list" hidden>
+        <li class="recording-source">
+          <div class="panel-header">
+            <h3>VS Code のプロジェクト計測</h3>
+            <p class="status" data-vscode-status role="status" aria-label="VS Code の計測状態">確認中</p>
+          </div>
+          <details class="recording-source-setup">
+            <summary>VS Code の連携手順</summary>
+            <p>TimeInlay の VS Code 拡張を読み込み、コマンドパレットで「TimeInlay: プロジェクトの計測を開始」を実行して、TimeInlay の計測ツールを選びます。計測を止めるときは「TimeInlay: プロジェクトの計測を終了」を実行します。</p>
+            <p>VS Code のステータスバーを表示し、バーを右クリックして「TimeInlay のプロジェクト計測」を表示してください。Zen モードでも使う場合は、設定の <code>zenMode.hideStatusBar</code> をオフにします。</p>
+            <p>次回から自動で接続するには、VS Code の設定で <code>timeinlay.autoStart</code> を有効にします。</p>
+            <p data-mac-guide hidden>macOS では、システム設定の「アクセシビリティ」に観測ツール <code>timeinlay-chrome-macos-observer</code> を追加します。Chrome の計測でも同じツールを使います。</p>
+          </details>
+        </li>
+        <li class="recording-source">
+          <div class="panel-header">
+            <h3>Chrome</h3>
+            <p class="status" data-chrome-status role="status" aria-label="Chrome の計測状態">確認中</p>
+          </div>
+          <p class="subtle">Google ドキュメント・スプレッドシート・スライド</p>
+          <details class="recording-source-setup">
+            <summary>Chrome の連携手順</summary>
+            <ol>
+              <li>「プロジェクト・計測対象」で、計測する Google 文書を自動計測がオンのプロジェクトに登録します。</li>
+              <li>Chrome の <code>chrome://extensions</code> に表示される TimeInlay 拡張の ID を下に入力し、計測ホストを登録します。</li>
+              <li>ツールバーの「TimeInlay 文書診断」を右クリックし、「プロジェクト計測を切り替える」を選ぶと開始します。許可を求められた場合は、ネイティブ アプリとの通信を許可します。次回から自動で接続するには「起動時にプロジェクト計測を開始」も選びます。</li>
+              <li>拡張の更新や初回許可で拡張が再読み込みされた場合は、開いている文書タブも再読み込みします。</li>
+            </ol>
+            <form data-chrome-registration>
+              <label>Chrome 拡張機能の ID
+                <input data-chrome-id type="text" required pattern="[a-p]{32}" maxlength="32" spellcheck="false" autocomplete="off" autocapitalize="none" />
+              </label>
+              <button type="submit" class="secondary" data-register-chrome disabled>計測ホストを登録</button>
+              <p class="status" data-chrome-message role="status"></p>
+            </form>
+          </details>
+        </li>
+        <li class="recording-source">
+          <div class="panel-header">
+            <h3 data-terminal-source>ターミナル</h3>
+            <p class="status" data-terminal-status role="status" aria-label="ターミナルの計測状態">確認中</p>
+          </div>
+          <details class="recording-source-setup">
+            <summary>ターミナルの連携手順</summary>
+            <p data-windows-terminal-guide hidden>新しいタブや分割ペインを TimeInlay PowerShell プロファイルで開くと自動で接続します。プロファイルが表示されない場合は、Windows Terminal の全ウィンドウを閉じて開き直してください。接続できるのは8ペインまでです。開いているペインからは下のコマンドで参加できます。</p>
+            <div data-mac-terminal-guide hidden>
+              <p>標準ターミナルを開いてからオートメーションの許可を確認します。システム設定の「アクセシビリティ」には <code>timeinlay-terminal-macos-observer</code> を追加します。</p>
+              <button type="button" class="secondary" data-terminal-permission disabled>オートメーションの許可を確認</button>
+            </div>
+            <p>有効にすると、次回の TimeInlay 起動時にも連携します。</p>
+            <button type="button" class="secondary" data-start-terminal disabled>ターミナル連携を有効にする</button>
+            <p class="status" data-terminal-preference-status role="status" hidden></p>
+            <p class="status" data-terminal-profile-status role="status" hidden></p>
+            <p class="status" data-terminal-script-status role="status" hidden></p>
+            <label data-terminal-command-row hidden>PowerShell で実行するコマンド
+              <input data-terminal-command type="text" readonly spellcheck="false" />
+            </label>
+            <p class="status" data-terminal-message role="status"></p>
+          </details>
+        </li>
+      </ul>
+      <div class="recording-source-controls" data-source-controls hidden>
+        <p class="subtle">各連携は同時に待機でき、前面で作業している対象だけを計測します。</p>
+        <button type="button" class="secondary" data-refresh-recording-sources>計測状態を更新</button>
+      </div>
+    </template>
+  </body>
+</html>
