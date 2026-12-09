@@ -43,7 +43,6 @@ const STATUS_BAR: &str = "workbench.parts.statusbar";
 const WEB_AREA: &str = "RootWebArea";
 const PROVIDER_TIMEOUT_MS: u32 = 100;
 const FOCUS_BUDGET: Duration = Duration::from_millis(150);
-const MAX_ANCESTORS: usize = 32;
 
 /// 対象の同一性と操作の変化を調べるための、前面ウィンドウとセッションの入力時刻。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,7 +317,7 @@ impl EditorFocus {
         (self.generation() == generation && start.elapsed() <= FOCUS_BUDGET).then_some(generation)
     }
 
-    /// フォーカス要素が指定のウィンドウの編集領域に属する場合だけ、その作業画面を返す。
+    /// 照合時間内に編集領域から指定のウィンドウまで辿れた場合だけ、その作業画面を返す。
     fn workbench(
         &self,
         focused: &IUIAutomationElement,
@@ -329,10 +328,7 @@ impl EditorFocus {
         let mut element = focused.clone();
         let mut in_editor = false;
         let mut workbench = None;
-        for _ in 0..MAX_ANCESTORS {
-            if start.elapsed() > FOCUS_BUDGET {
-                return None;
-            }
+        while start.elapsed() <= FOCUS_BUDGET {
             // SAFETY: 同じCOMクライアントの祖先を辿り、固定の自動化識別子だけを比較する。
             unsafe {
                 if element.CurrentProcessId().ok()? != process {
@@ -367,7 +363,7 @@ impl EditorFocus {
         None
     }
 
-    /// 照合用の識別子が同じ作業画面の可視のステータスバー内にあることを確かめる。
+    /// 照合時間内に、識別子から可視のステータスバーを経て同じ作業画面まで辿る。
     fn confirm_status_bar(
         &self,
         marker: &IUIAutomationElement,
@@ -377,10 +373,7 @@ impl EditorFocus {
     ) -> Option<()> {
         let mut element = marker.clone();
         let mut in_status_bar = false;
-        for _ in 0..MAX_ANCESTORS {
-            if start.elapsed() > FOCUS_BUDGET {
-                return None;
-            }
+        while start.elapsed() <= FOCUS_BUDGET {
             // SAFETY: 固定の識別子と表示状態を比較し、表示文字列や値を取得しない。
             unsafe {
                 if element.CurrentProcessId().ok()? != process
