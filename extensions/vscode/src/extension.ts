@@ -27,6 +27,15 @@ type RecordingOptions =
   | { kind: "prototype"; fixtures: Fixtures }
   | { kind: "catalog"; database: string };
 
+/** 起動元に応じて記憶済みの実行ファイルを使い、自動接続の待機だけを取り消せるようにする。 */
+interface RecordingStart {
+  readonly useRememberedExecutable?: boolean;
+  readonly startupSignal?: AbortSignal;
+}
+
+/** サイドバーに表示する、このウィンドウのプロジェクト計測の接続状態。 */
+type CatalogState = "stopped" | "connecting" | "connected" | "stopping";
+
 /** 計測側から届く対象照会、本体未起動、確定済み終了の通知。 */
 type RecorderMessage = { kind: "sample"; sequence: number }
   | { kind: "app_shutdown" }
@@ -43,6 +52,14 @@ let starting: RecordingOptions["kind"] | undefined;
 let deactivating = false;
 let automaticStart: AbortController | undefined;
 let catalogWindowKey: string | undefined;
+
+/** 計測プロセスと起動処理の状態から、サイドバーの案内と操作を切り替える。 */
+function refreshCatalogView(): void {
+  const session = activeSession?.options.kind === "catalog" ? activeSession : undefined;
+  const connecting = starting === "catalog" || automaticStart?.signal.aborted === false;
+  const state = session?.catalogState ?? (connecting ? "connecting" : "stopped");
+  void vscode.commands.executeCommand("setContext", "timeinlay.catalogState", state);
+}
 
 /** Rustから届いた行を検証し、既知の通知だけを受け付ける。 */
 function readRecorderMessage(line: Buffer): RecorderMessage | undefined {
@@ -180,6 +197,7 @@ class RecordingSession {
         this.windowMarker?.dispose();
         if (activeSession === this) {
           activeSession = undefined;
+          refreshCatalogView();
         }
         if (this.applicationShutdown && code === 0 && !this.failed) {
           void vscode.window.showInformationMessage("TimeInlayの終了に伴い、プロジェクトの計測を終了しました。");
@@ -208,6 +226,14 @@ class RecordingSession {
   /** 接続前の本体未起動を通知して正常終了したプロセスだけを再試行する。 */
   async shouldRetryAtStartup(): Promise<boolean> {
     return await this.exited && this.desktopUnavailable && !this.stopping;
+  }
+
+  /** 計測プロセスから最初の照会を受け取った時点で接続済みとする。 */
+  get catalogState(): CatalogState {
+    if (this.stopping) {
+      return "stopping";
+    }
+    return this.sampled ? "connected" : "connecting";
   }
 
   /** 照会型の計測では切り替えを即時通知し、旧来の試作では状態そのものを送る。 */
@@ -263,6 +289,7 @@ class RecordingSession {
   stop(): Promise<boolean> {
     if (!this.closed && !this.stopping) {
       this.stopping = true;
+      refreshCatalogView();
       this.stopObserving();
       if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
         this.child.stdin.end('{"kind":"stop"}\n');
@@ -315,6 +342,7 @@ class RecordingSession {
       if (message.kind === "app_shutdown") {
         this.applicationShutdown = true;
         this.stopping = true;
+        refreshCatalogView();
         this.stopObserving();
         return;
       }
@@ -328,8 +356,11 @@ class RecordingSession {
       } else {
         if (!this.sampled) {
           this.windowMarker?.show();
+          this.sampled = true;
+          if (this.options.kind === "catalog") {
+            refreshCatalogView();
+          }
         }
-        this.sampled = true;
         this.publish(message.sequence);
       }
       offset = newline + 1;
@@ -413,8 +444,9 @@ function catalogDatabasePath(): string | undefined {
 
 /** 明示的に選択するか、既に記憶した実行ファイルで指定の計測を始める。 */
 async function startRecording(
-  kind: RecordingOptions["kind"], context: vscode.ExtensionContext, startupSignal?: AbortSignal,
+  kind: RecordingOptions["kind"], context: vscode.ExtensionContext, start: RecordingStart = {},
 ): Promise<boolean> {
+  const { startupSignal } = start;
   const automatic = startupSignal !== undefined;
   if (deactivating || startupSignal?.aborted) {
     return false;
@@ -447,8 +479,11 @@ async function startRecording(
     return false;
   }
   starting = kind;
+  refreshCatalogView();
   try {
-    const executable = automatic ? await rememberedExecutable(context) : await selectExecutable(kind);
+    const remembered = automatic || start.useRememberedExecutable
+      ? await rememberedExecutable(context) : undefined;
+    const executable = automatic ? remembered : remembered ?? await selectExecutable(kind);
     if (!executable || deactivating || startupSignal?.aborted) {
       return false;
     }
@@ -467,7 +502,7 @@ async function startRecording(
           ? "試作実行ファイルを起動しました。「試験ファイルを開く」で試験を進めてください。"
           : "プロジェクトの計測プロセスを起動しました。「プロジェクトの計測を終了」で停止できます。";
         void vscode.window.showInformationMessage(message);
-        if (kind === "catalog") {
+        if (kind === "catalog" && !remembered) {
           await Promise.resolve(context.globalState.update(catalogExecutableKey, executable)).catch(() => {
             void vscode.window.showWarningMessage("自動起動に使う実行ファイルを記憶できませんでした。");
           });
@@ -485,6 +520,7 @@ async function startRecording(
     return false;
   } finally {
     starting = undefined;
+    refreshCatalogView();
   }
 }
 
@@ -492,11 +528,12 @@ async function startRecording(
 async function startCatalogAtStartup(context: vscode.ExtensionContext): Promise<void> {
   const controller = new AbortController();
   automaticStart = controller;
+  refreshCatalogView();
   const { signal } = controller;
   const deadline = performance.now() + startupWaitMs;
   try {
     while (!signal.aborted && performance.now() < deadline) {
-      if (!await startRecording("catalog", context, signal)) {
+      if (!await startRecording("catalog", context, { startupSignal: signal })) {
         return;
       }
       const remaining = deadline - performance.now();
@@ -512,6 +549,7 @@ async function startCatalogAtStartup(context: vscode.ExtensionContext): Promise<
   } finally {
     if (automaticStart === controller) {
       automaticStart = undefined;
+      refreshCatalogView();
     }
   }
 }
@@ -537,14 +575,18 @@ async function selectExecutable(kind: RecordingOptions["kind"]): Promise<string 
   return executable.fsPath;
 }
 
-/** 自動起動時に、以前の明示選択が使える場合だけ新たな確認なしで開く。 */
+/** 以前に選択したローカルの実行ファイルが引き続き使えるか確かめる。 */
 async function rememberedExecutable(context: vscode.ExtensionContext): Promise<string | undefined> {
   const executable = context.globalState.get<unknown>(catalogExecutableKey);
   if (typeof executable !== "string" || !isLocalAbsolutePath(executable)) {
     return undefined;
   }
-  await access(executable);
-  return executable;
+  try {
+    await access(executable);
+    return executable;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 選ばれた試験ファイル1件をアクティブエディターで開く。 */
@@ -575,6 +617,7 @@ async function stopRecording(kind: RecordingOptions["kind"]): Promise<void> {
   const label = recordingLabels[kind];
   if (kind === "catalog" && automaticStart) {
     automaticStart.abort();
+    refreshCatalogView();
     if (!session) {
       void vscode.window.showInformationMessage("プロジェクト計測の自動起動の待機を終了しました。");
       return;
@@ -594,7 +637,7 @@ async function stopRecording(kind: RecordingOptions["kind"]): Promise<void> {
   }
 }
 
-/** 試験と案件計測のコマンドを登録する。 */
+/** 試験とプロジェクト計測のコマンドを登録し、サイドバーの状態を表示する。 */
 export function activate(context: vscode.ExtensionContext): void {
   deactivating = false;
   context.subscriptions.push(
@@ -605,8 +648,17 @@ export function activate(context: vscode.ExtensionContext): void {
       automaticStart?.abort();
       return startRecording("catalog", context);
     }),
+    vscode.commands.registerCommand("timeinlay.startCatalogFromView", () => {
+      automaticStart?.abort();
+      return startRecording("catalog", context, { useRememberedExecutable: true });
+    }),
     vscode.commands.registerCommand("timeinlay.stopCatalogRecording", () => stopRecording("catalog")),
+    vscode.window.registerTreeDataProvider<never>("timeinlay.recording", {
+      getChildren: () => [],
+      getTreeItem: (item) => item,
+    }),
   );
+  refreshCatalogView();
   if (vscode.workspace.getConfiguration("timeinlay").get("autoStart", false)) {
     void startCatalogAtStartup(context);
   }

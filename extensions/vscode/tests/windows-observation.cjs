@@ -31,14 +31,113 @@ function loadExtension(replacements, extensionProcess = process) {
   const extension = { exports: {} };
   const run = compileFunction(readFileSync(filename, "utf8"),
     ["exports", "require", "module", "__filename", "__dirname", "process"], { filename });
+  const vscode = replacements.vscode;
+  vscode.window.registerTreeDataProvider ??= () => ({ dispose() {} });
   const modules = {
     ...replacements,
-    vscode: { workspace: { getConfiguration: () => ({ get: () => false }) }, ...replacements.vscode },
+    vscode: {
+      workspace: { getConfiguration: () => ({ get: () => false }) },
+      ...vscode,
+      commands: { executeCommand: async () => undefined, ...vscode.commands },
+    },
   };
   run(extension.exports, (name) => modules[name] ?? requireFromExtension(name),
     extension, filename, dirname(filename), extensionProcess);
   return extension.exports;
 }
+
+test("サイドバーで接続を終了してから保存済みの実行ファイルで再開できる", async () => {
+  const executable = "C:\\TimeInlay\\timeinlay-prototype.exe";
+  const commands = new Map();
+  const globalState = new Map();
+  const children = [];
+  let state;
+  let selections = 0;
+  let missingExecutable = false;
+  const extension = loadExtension({
+    vscode: {
+      commands: {
+        registerCommand(id, handler) {
+          commands.set(id, handler);
+          return { dispose: () => commands.delete(id) };
+        },
+        async executeCommand(command, key, value) {
+          assert.equal(command, "setContext");
+          assert.equal(key, "timeinlay.catalogState");
+          state = value;
+        },
+      },
+      env: { uiKind: 1 },
+      UIKind: { Desktop: 1 },
+      StatusBarAlignment: { Left: 1 },
+      window: {
+        state: { focused: false },
+        tabGroups: {
+          activeTabGroup: {},
+          onDidChangeTabs: () => ({ dispose() {} }),
+          onDidChangeTabGroups: () => ({ dispose() {} }),
+        },
+        onDidChangeActiveTextEditor: () => ({ dispose() {} }),
+        onDidChangeWindowState: () => ({ dispose() {} }),
+        createStatusBarItem: () => ({ show() {}, dispose() {} }),
+        async showOpenDialog() {
+          selections += 1;
+          return [fileUri(executable)];
+        },
+        showInformationMessage: async () => undefined,
+        showErrorMessage: (message) => assert.fail(message),
+      },
+    },
+    "node:path": win32,
+    "node:fs/promises": {
+      async access(path) {
+        assert.equal(path, executable);
+        if (missingExecutable) {
+          throw new Error("試験用の実行ファイルが見つかりません。");
+        }
+      },
+    },
+    "node:child_process": {
+      spawn(path, args) {
+        assert.equal(path, executable);
+        assert.equal(args[0], "record-catalog-windows");
+        assert.equal(args.includes("--wait-for-desktop"), false);
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stdin = new Writable({
+          write(_chunk, _encoding, done) { done(); },
+          final(done) {
+            done();
+            queueMicrotask(() => child.emit("close", 0));
+          },
+        });
+        children.push(child);
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      },
+    },
+  }, { platform: "win32", ppid: 456, env: { LOCALAPPDATA: "C:\\Local" } });
+  extension.activate({
+    subscriptions: [],
+    globalState: { get: (key) => globalState.get(key), update: async (key, value) => globalState.set(key, value) },
+  });
+  const start = commands.get("timeinlay.startCatalogFromView");
+  const stop = commands.get("timeinlay.stopCatalogRecording");
+  assert.equal(state, "stopped");
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    missingExecutable = attempt === 2;
+    await start();
+    assert.equal(state, "connecting");
+    assert.equal(selections, missingExecutable ? 2 : 1);
+    children.at(-1).stdout.write('{"kind":"sample","sequence":1}\n');
+    assert.equal(state, "connected");
+    const stopped = stop();
+    assert.equal(state, "stopping");
+    await stopped;
+    assert.equal(state, "stopped");
+  }
+  await extension.deactivate();
+});
 
 test("Windowsで対象・フォーカスの変化を即時に通知し、現在の対象だけを照会に返す", {
   skip: process.platform !== "win32",

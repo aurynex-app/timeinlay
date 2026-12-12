@@ -15,6 +15,47 @@
   "main": "./out/extension.js",
   "activationEvents": ["onStartupFinished"],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "timeinlay",
+          "title": "TimeInlay",
+          "icon": "media/clock.svg"
+        }
+      ]
+    },
+    "views": {
+      "timeinlay": [
+        {
+          "id": "timeinlay.recording",
+          "name": "プロジェクト計測",
+          "icon": "media/clock.svg",
+          "when": "(isWindows || isMac) && !remoteName"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "timeinlay.recording",
+        "contents": "[計測を開始](command:timeinlay.startCatalogFromView)",
+        "when": "timeinlay.catalogState == stopped"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "TimeInlayに接続しています。",
+        "when": "timeinlay.catalogState == connecting"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "TimeInlayに接続済みです。\n[計測を終了](command:timeinlay.stopCatalogRecording)",
+        "when": "timeinlay.catalogState == connected"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "計測を終了しています。",
+        "when": "timeinlay.catalogState == stopping"
+      }
+    ],
     "configuration": {
       "title": "TimeInlay",
       "properties": {

@@ -147,11 +147,15 @@ function packageExtensions(output, staging) {
   extension.description = "TimeInlayのプロジェクトにVS Codeの作業時間を記録します。";
   extension.contributes.commands = extension.contributes.commands.filter(({ command }) =>
     command === "timeinlay.startCatalogRecording" || command === "timeinlay.stopCatalogRecording");
-  extension.files = ["README.md", ...compiled.map((name) => `out/${name}`)];
+  const viewIcon = "media/clock.svg";
+  mkdirSync(dirname(join(stage, viewIcon)), { recursive: true });
+  copyFileSync(join(vscode, viewIcon), join(stage, viewIcon));
+  extension.files = ["README.md", viewIcon, ...compiled.map((name) => `out/${name}`)];
   writeFileSync(join(stage, "package.json"), JSON.stringify(extension, null, 2));
   writeFileSync(join(stage, "README.md"),
     "# TimeInlay\n\nVS Codeの作業をTimeInlayのプロジェクトへ記録します。\n\n" +
-    "TimeInlayを起動してから、コマンドパレットで「TimeInlay: プロジェクトの計測を開始」を実行してください。\n");
+    "TimeInlayを起動してから、VS Code左側のTimeInlayを開き、「計測を開始」を選びます。\n" +
+    "実行ファイルを選んだことがあれば、次回からそのファイルで接続します。\n");
   run(process.execPath, [
     vsce, "package", "--no-dependencies", "--allow-missing-repository", "--skip-license",
     "--out", join(output, `TimeInlay-VSCode-${version}.vsix`),

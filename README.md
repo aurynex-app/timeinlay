@@ -172,6 +172,8 @@ macOSでは、`chrome-record-build` でRustホストと同じフォルダーにS
 
 ### 登録ルールを使うVS Code計測
 
+配布版では、TimeInlayを起動してからVS Code左側のアクティビティバーで時計アイコンを開きます。「計測を開始」を押し、初回は計測実行ファイルを選びます。同じビューの「計測を終了」で停止でき、再開時は保存済みの実行ファイルを使います。
+
 1. 「プロジェクト・計測対象」で試験用ファイルの絶対パスまたは親フォルダーを登録し、プロジェクトの自動計測をオンにします。
 2. TimeInlayを起動した状態で、`make -f Makefile.mac debug` または `nmake /f Makefile.windows debug` から開発用VS Codeを起動します。「TimeInlay: プロジェクトの計測を開始」を実行し、`target/debug/timeinlay-prototype`（Windowsでは拡張子 `.exe`）を選びます。macOSではアクセシビリティで計測ツールを許可してから、試験ファイルを前面にして新しい操作を行います。
 3. 「TimeInlay: プロジェクトの計測を終了」を実行し、TimeInlayの「記録」を確認します。Windowsでは次のコマンドでも、確定した記録ID、プロジェクトID、計測元、開始と終了のUTCミリ秒を確認できます。
