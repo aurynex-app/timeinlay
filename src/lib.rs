@@ -2,6 +2,7 @@
 
 pub mod history;
 pub mod input_activity;
+pub mod local_path;
 pub mod onboarding;
 pub mod projects;
 pub mod recording_control;

@@ -6,6 +6,7 @@ use std::path::Path;
 use rusqlite::{Connection, Error, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::local_path;
 use crate::onboarding::{SETUP_SCHEMA_VERSION, migrate_setup_state};
 use crate::storage::{GoogleDocument, GoogleDocumentService};
 use crate::target_rules::validate_local_path;
@@ -126,6 +127,8 @@ pub enum CatalogError {
     MissingProject,
     MissingRule,
     InvalidLocalPath,
+    VscodePathIsFolder,
+    VscodePathIsFile,
     InvalidGoogleDocumentId,
     OtherDatabase,
     UnsupportedVersion,
@@ -142,6 +145,12 @@ impl CatalogError {
             Self::MissingProject => "指定したプロジェクトが見つかりません。",
             Self::MissingRule => "指定した対象ルールが見つかりません。",
             Self::InvalidLocalPath => "対象のローカル絶対パスを入力してください。",
+            Self::VscodePathIsFolder => {
+                "入力したパスはフォルダーです。「VS Code のフォルダー」を選んでください。"
+            }
+            Self::VscodePathIsFile => {
+                "入力したパスはファイルです。「VS Code のファイル」を選んでください。"
+            }
             Self::InvalidGoogleDocumentId => "Google文書のIDが正しくありません。",
             Self::OtherDatabase => {
                 "プロジェクトと対象ルール用のデータベースを確認できませんでした。"
@@ -288,7 +297,7 @@ impl ProjectCatalog {
         })
     }
 
-    /// 参照先の案件と対象を検証し、対象ルールだけを保存して確定値を返す。
+    /// 参照先と対象を検証してルールを保存する。実体を確認できたVS Codeのパスは種類も照合する。
     pub fn save_rule(&mut self, input: RuleInput) -> Result<TargetRule, CatalogError> {
         if input.id.is_some_and(|id| id <= 0) {
             return Err(CatalogError::InvalidRuleId);
@@ -319,6 +328,20 @@ impl ProjectCatalog {
         };
         if local_path.is_some_and(|path| !validate_local_path(path)) {
             return Err(CatalogError::InvalidLocalPath);
+        }
+        // 未作成または確認できないパスは従来どおり登録できる。
+        match &input.target {
+            RuleTarget::VscodeFile { path }
+                if local_path::file_type(Path::new(path)).is_some_and(|kind| kind.is_dir()) =>
+            {
+                return Err(CatalogError::VscodePathIsFolder);
+            }
+            RuleTarget::VscodeFolder { path }
+                if local_path::file_type(Path::new(path)).is_some_and(|kind| kind.is_file()) =>
+            {
+                return Err(CatalogError::VscodePathIsFile);
+            }
+            _ => {}
         }
 
         let transaction = self
@@ -658,6 +681,66 @@ mod tests {
         }
         assert_eq!(catalog.remove_rule(-1), Err(CatalogError::InvalidRuleId));
         assert_eq!(catalog.snapshot()?, initial);
+        Ok(())
+    }
+
+    /// 実在するVS Codeのファイルとフォルダーを取り違えた追加・編集で保存内容を変えない。
+    #[test]
+    fn rejects_mismatched_vscode_path_kinds_on_save() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut catalog = ProjectCatalog::open(&directory.path().join("catalog.sqlite3"))?;
+        let project = catalog.save_project(project_input("試験", ProjectStatus::Ongoing, true))?;
+        let folder = directory.path().to_str().unwrap().to_owned();
+        let file = directory.path().join("拡張子なし");
+        std::fs::write(&file, [])?;
+        let file = file.to_str().unwrap().to_owned();
+        let input = |id, target| RuleInput {
+            id,
+            project_id: project.id,
+            target,
+        };
+        assert_eq!(
+            catalog.save_rule(input(
+                None,
+                RuleTarget::VscodeFile {
+                    path: folder.clone()
+                }
+            )),
+            Err(CatalogError::VscodePathIsFolder)
+        );
+        let rule = catalog.save_rule(input(None, RuleTarget::VscodeFolder { path: folder }))?;
+        assert_eq!(
+            catalog.save_rule(input(
+                Some(rule.id),
+                RuleTarget::VscodeFolder { path: file.clone() }
+            )),
+            Err(CatalogError::VscodePathIsFile)
+        );
+        assert_eq!(catalog.snapshot()?.rules, [rule]);
+        catalog.save_rule(input(None, RuleTarget::VscodeFile { path: file }))?;
+        Ok(())
+    }
+
+    /// 未作成のパスを登録でき、後から実体の種類が変わっても既存ルールを読み込める。
+    #[test]
+    fn loads_existing_vscode_rule_after_path_kind_changes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("catalog.sqlite3");
+        let mut catalog = ProjectCatalog::open(&database)?;
+        let project = catalog.save_project(project_input("試験", ProjectStatus::Ongoing, true))?;
+        let future = directory.path().join("今後の作業");
+        let rule = catalog.save_rule(RuleInput {
+            id: None,
+            project_id: project.id,
+            target: RuleTarget::VscodeFile {
+                path: future.to_str().unwrap().to_owned(),
+            },
+        })?;
+        drop(catalog);
+        std::fs::create_dir(future)?;
+        let reopened = ProjectCatalog::open(&database)?;
+        assert_eq!(reopened.snapshot()?.rules, [rule]);
         Ok(())
     }
 

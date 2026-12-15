@@ -10,6 +10,8 @@ import { invoke } from "./ipc.js";
 
 const missingProjectName = "プロジェクト名を入力してください。";
 const invalidTargetPath = "対象のローカル絶対パスを入力してください。";
+const vscodePathIsFolder = "入力したパスはフォルダーです。「VS Code のフォルダー」を選んでください。";
+const vscodePathIsFile = "入力したパスはファイルです。「VS Code のファイル」を選んでください。";
 const invalidDocumentId = "Google文書のIDが正しくありません。";
 
 /** 保存済みの対象と、Rustで比較に使う同順位の照合値。 */
@@ -76,7 +78,10 @@ export class CatalogView {
     fields: element("target-fields", HTMLFieldSetElement),
     heading: element("target-form-heading", HTMLHeadingElement),
     kind: element("target-kind", HTMLSelectElement),
+    kindHint: element("target-kind-hint", HTMLParagraphElement),
+    kindError: element("target-kind-error", HTMLParagraphElement),
     pathFields: element("target-path-fields", HTMLDivElement),
+    pathLabel: element("target-path-label", HTMLLabelElement),
     path: element("target-path", HTMLInputElement),
     pathError: element("target-path-error", HTMLParagraphElement),
     documentFields: element("target-document-fields", HTMLDivElement),
@@ -111,7 +116,10 @@ export class CatalogView {
     this.targets.add.addEventListener("click", () => this.editTarget());
     this.targets.cancel.addEventListener("click", () => this.closeTargetForm());
     this.targets.kind.addEventListener("change", () => this.renderTargetFields());
-    this.targets.path.addEventListener("input", () => showFieldError(this.targets.path, this.targets.pathError));
+    this.targets.path.addEventListener("input", () => {
+      showFieldError(this.targets.kind, this.targets.kindError);
+      showFieldError(this.targets.path, this.targets.pathError);
+    });
     this.targets.document.addEventListener("input", () =>
       showFieldError(this.targets.document, this.targets.documentError));
     this.targets.form.addEventListener("submit", (event) => {
@@ -322,13 +330,20 @@ export class CatalogView {
     this.targets.kind.focus();
   }
 
-  /** 対象の種類に必要な項目だけを表示する。 */
+  /** 対象の種類に合わせて入力欄を切り替え、VS Codeでは計測する範囲を案内する。 */
   private renderTargetFields(): void {
-    const google = this.targets.kind.value === "google_document";
+    const kind = this.targets.kind.value;
+    const google = kind === "google_document";
+    this.targets.kindHint.hidden = kind !== "vscode_file" && kind !== "vscode_folder";
+    this.targets.kindHint.textContent = kind === "vscode_file"
+      ? "指定した1ファイルだけを計測します。まとめて計測するには「VS Code のフォルダー」を選びます。"
+      : "このフォルダーとサブフォルダーにあるファイルを計測します。";
+    this.targets.pathLabel.textContent = kind === "vscode_file" ? "ファイルの絶対パス" : "フォルダーの絶対パス";
     this.targets.pathFields.hidden = google;
     this.targets.path.required = !google;
     this.targets.documentFields.hidden = !google;
     this.targets.document.required = google;
+    showFieldError(this.targets.kind, this.targets.kindError);
     showFieldError(this.targets.path, this.targets.pathError);
     showFieldError(this.targets.document, this.targets.documentError);
   }
@@ -395,7 +410,12 @@ export class CatalogView {
         showStatus(this.targets.status, "計測対象を保存しました。");
       },
       (error) => {
-        const { path, pathError, document, documentError } = this.targets;
+        const { kind, kindError, path, pathError, document, documentError } = this.targets;
+        if ((target.kind === "vscode_file" && error === vscodePathIsFolder)
+          || (target.kind === "vscode_folder" && error === vscodePathIsFile)) {
+          showFieldError(kind, kindError, error);
+          return true;
+        }
         if (target.kind !== "google_document" && error === invalidTargetPath) {
           showFieldError(path, pathError, invalidTargetPath);
           return true;

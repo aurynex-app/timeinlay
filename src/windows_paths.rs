@@ -6,9 +6,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
-use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+use timeinlay_prototype::local_path;
 use timeinlay_prototype::target_rules::validate_local_path;
 use timeinlay_prototype::tracking::Observation;
 
@@ -155,20 +155,8 @@ fn ordinary_name(name: &OsStr) -> bool {
 
 /// 固定ドライブ上の親フォルダーを、途中の再解析ポイントを通らずに確認する。
 fn verified_parent(parent: &Path, drive: u8) -> Option<PathBuf> {
-    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: Win32が要求する末尾の区切りと終端のNULを付けたドライブのルートを渡す。
-    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+    if !local_path::file_type(parent)?.is_dir() {
         return None;
-    }
-    let ancestors: Vec<_> = parent
-        .ancestors()
-        .take_while(|ancestor| ancestor.is_absolute())
-        .collect();
-    for ancestor in ancestors.into_iter().rev() {
-        let metadata = fs::symlink_metadata(ancestor).ok()?;
-        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return None;
-        }
     }
     let canonical = fs::canonicalize(parent).ok()?;
     let Some(Component::Prefix(prefix)) = canonical.components().next() else {

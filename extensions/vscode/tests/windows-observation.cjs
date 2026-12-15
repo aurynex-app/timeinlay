@@ -33,10 +33,12 @@ function loadExtension(replacements, extensionProcess = process) {
     ["exports", "require", "module", "__filename", "__dirname", "process"], { filename });
   const vscode = replacements.vscode;
   vscode.window.registerTreeDataProvider ??= () => ({ dispose() {} });
+  vscode.window.createStatusBarItem ??= () => ({ show() {}, dispose() {} });
   const modules = {
     ...replacements,
     vscode: {
       workspace: { getConfiguration: () => ({ get: () => false }) },
+      StatusBarAlignment: { Left: 1 },
       ...vscode,
       commands: { executeCommand: async () => undefined, ...vscode.commands },
     },
@@ -51,6 +53,10 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
   const commands = new Map();
   const globalState = new Map();
   const children = [];
+  const settings = [];
+  const marker = { show() {}, dispose() {} };
+  const statusPaths = [];
+  let completeRead;
   let state;
   let selections = 0;
   let missingExecutable = false;
@@ -63,12 +69,21 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
         },
         async executeCommand(command, key, value) {
           assert.equal(command, "setContext");
+          if (key === "timeinlay.catalogHint") return;
           assert.equal(key, "timeinlay.catalogState");
           state = value;
         },
       },
       env: { uiKind: 1 },
       UIKind: { Desktop: 1 },
+      ConfigurationTarget: { Global: 1 },
+      workspace: {
+        getConfiguration: (section) => ({
+          get: () => false,
+          update: async (...args) => settings.push([section, ...args]),
+        }),
+      },
+      Uri: { file: fileUri },
       StatusBarAlignment: { Left: 1 },
       window: {
         state: { focused: false },
@@ -79,8 +94,9 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
         },
         onDidChangeActiveTextEditor: () => ({ dispose() {} }),
         onDidChangeWindowState: () => ({ dispose() {} }),
-        createStatusBarItem: () => ({ show() {}, dispose() {} }),
-        async showOpenDialog() {
+        createStatusBarItem: () => marker,
+        async showOpenDialog(options) {
+          assert.equal(options.defaultUri.fsPath, "C:\\Local\\TimeInlay\\timeinlay-prototype.exe");
           selections += 1;
           return [fileUri(executable)];
         },
@@ -90,6 +106,22 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
     },
     "node:path": win32,
     "node:fs/promises": {
+      lstat: async () => ({ isFile: () => true, size: 7 }),
+      /** 別ウィンドウや無効な状態を表示せず、切断前の遅延通知も破棄するかを確認する。 */
+      async open(path, mode) {
+        statusPaths.push([path, mode]);
+        return {
+          async read(buffer) {
+            const status = await new Promise((resolve) => { completeRead = resolve; });
+            return { buffer, bytesRead: buffer.write(status) };
+          },
+          async close() {},
+        };
+      },
+      async stat(path) {
+        assert.equal(path, "C:\\Local\\TimeInlay\\timeinlay-prototype.exe");
+        return { isFile: () => true };
+      },
       async access(path) {
         assert.equal(path, executable);
         if (missingExecutable) {
@@ -103,6 +135,7 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
         assert.equal(args[0], "record-catalog-windows");
         assert.equal(args.includes("--wait-for-desktop"), false);
         const child = new EventEmitter();
+        child.key = args[3];
         child.stdout = new PassThrough();
         child.stdin = new Writable({
           write(_chunk, _encoding, done) { done(); },
@@ -124,6 +157,8 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
   const start = commands.get("timeinlay.startCatalogFromView");
   const stop = commands.get("timeinlay.stopCatalogRecording");
   assert.equal(state, "stopped");
+  assert.equal(marker.text, "$(clock) TimeInlay 未接続");
+  assert.equal(marker.command, "timeinlay.recording.focus");
   for (let attempt = 0; attempt < 3; attempt += 1) {
     missingExecutable = attempt === 2;
     await start();
@@ -131,10 +166,35 @@ test("サイドバーで接続を終了してから保存済みの実行ファ�
     assert.equal(selections, missingExecutable ? 2 : 1);
     children.at(-1).stdout.write('{"kind":"sample","sequence":1}\n');
     assert.equal(state, "connected");
+    assert.equal(marker.text, "$(clock) TimeInlay 接続済み");
+    assert.equal(marker.command, "timeinlay.recording.focus");
+    await new Promise(setImmediate);
+    const key = children.at(-1).key;
+    assert.deepEqual(statusPaths.at(-1), [
+      `C:\\Local\\com.timeinlay.report\\timeinlay.sqlite3.recording.vscode-window-${key}.status`, "r",
+    ]);
+    if (attempt === 0) {
+      completeRead("outside");
+      await new Promise(setImmediate);
+      assert.equal(marker.text, "$(clock) TimeInlay 対象外");
+      await commands.get("timeinlay.enableAutoStart")();
+      await commands.get("timeinlay.disableAutoStart")();
+      assert.deepEqual(settings, [["timeinlay", "autoStart", true, 1], ["timeinlay", "autoStart", false, 1]]);
+      assert.equal(state, "connected");
+    } else if (attempt === 1) {
+      completeRead("outside\n");
+      await new Promise(setImmediate);
+      assert.equal(marker.text, "$(clock) TimeInlay 接続済み");
+    }
     const stopped = stop();
     assert.equal(state, "stopping");
     await stopped;
+    if (attempt === 2) {
+      completeRead("idle");
+      await new Promise(setImmediate);
+    }
     assert.equal(state, "stopped");
+    assert.equal(marker.text, "$(clock) TimeInlay 未接続");
   }
   await extension.deactivate();
 });
@@ -420,8 +480,8 @@ test("案件の計測は確認した対象を渡し、アプリ側からの確�
         assert.equal(statusItems.length, 1);
         const [item] = statusItems;
         assert.deepEqual(args, ["record-catalog-windows", database, "456", item.id.split(".")[1]]);
-        assert.equal(item.command, "timeinlay.stopCatalogRecording");
-        assert.equal(item.text, "$(clock) TimeInlay");
+        assert.equal(item.command, "timeinlay.recording.focus");
+        assert.equal(item.text, "$(clock) TimeInlay 接続中");
         assert.deepEqual(options, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
         queueMicrotask(() => child.emit("spawn"));
         return child;
@@ -441,14 +501,15 @@ test("案件の計測は確認した対象を渡し、アプリ側からの確�
     assert.equal(pickerCount, 1);
     finishPicker([executable]);
     await starting;
-    assert.equal(statusItems[0].shown, false);
-    assert.deepEqual([...remembered.values()], [executable.fsPath]);
+    assert.equal(statusItems[0].shown, true);
+    assert.equal(remembered.size, 0);
     await commands.get("timeinlay.openFixture")();
     await commands.get("timeinlay.stopPrototype")();
     assert.deepEqual(sent, []);
 
     sample(1);
     assert.equal(statusItems[0].shown, true);
+    assert.deepEqual([...remembered.values()], [executable.fsPath]);
     window.activeTextEditor = { document: { uri: fileUri("C:\\TimeInlay Trial\\背面.ts") } };
     sample(2);
     const remote = { ...local, authority: "example" };
@@ -470,7 +531,8 @@ test("案件の計測は確認した対象を渡し、アプリ側からの確�
     child.stdout.end('shutdown"}\n');
     await outputClosed;
     child.emit("close", 0);
-    assert.equal(statusItems[0].disposed, true);
+    assert.equal(statusItems[0].disposed, false);
+    assert.equal(statusItems[0].text, "$(clock) TimeInlay 未接続");
     assert.deepEqual(sent, [
       { kind: "file", path: local.fsPath, sequence: 1 },
       { kind: "unavailable", sequence: 2 },
@@ -572,7 +634,8 @@ test("macOSの自動起動は本体未起動の場合だけ再試行し、終了
       /** macOSの本番コマンドだけを、固定の案件DBの位置で開始する。 */
       spawn(command, args, options) {
         assert.equal(command, executable);
-        const marker = statusItems.at(-1);
+        const marker = statusItems.findLast((item) => item.id === `catalog-window.${args[3]}`);
+        assert.ok(marker);
         assert.deepEqual(args, ["record-catalog-macos", database, "456", marker.id.split(".")[1], "--wait-for-desktop"]);
         assert.deepEqual(options.stdio, ["pipe", "pipe", "ignore"]);
         const child = new EventEmitter();
@@ -603,8 +666,9 @@ test("macOSの自動起動は本体未起動の場合だけ再試行し、終了
   opened[0].emit("close", 0);
   await new Promise(setImmediate);
   assert.equal(opened.length, 1);
-  assert.equal(opened[0].marker.shown, false);
-  assert.equal(opened[0].marker.disposed, true);
+  assert.equal(opened[0].marker.shown, true);
+  assert.equal(opened[0].marker.disposed, false);
+  assert.equal(opened[0].marker.text, "$(clock) TimeInlay 接続中");
   assert.equal(retries.length, 1);
   assert.deepEqual(errors, []);
   retries[0].resolve();
@@ -612,14 +676,15 @@ test("macOSの自動起動は本体未起動の場合だけ再試行し、終了
   assert.equal(opened.length, 2);
   const child = opened[1];
   assert.equal(child.marker.id, opened[0].marker.id);
-  assert.equal(child.marker.shown, false);
+  assert.equal(child.marker.shown, true);
   child.stdout.write('{"kind":"sample","sequence":1}\n');
   assert.equal(child.marker.shown, true);
   assert.deepEqual(sent, [{ kind: "file", sequence: 1, path }]);
   child.stdout.write('{"kind":"app_shutdown"}\n');
   child.emit("close", 0);
   await new Promise(setImmediate);
-  assert.equal(child.marker.disposed, true);
+  assert.equal(child.marker.disposed, false);
+  assert.equal(child.marker.text, "$(clock) TimeInlay 未接続");
   assert.equal(opened.length, 2);
   assert.equal(retries.length, 1);
   assert.equal(notices.at(-1), "TimeInlayの終了に伴い、プロジェクトの計測を終了しました。");

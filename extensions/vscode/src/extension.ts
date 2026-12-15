@@ -1,7 +1,7 @@
 /** VS Codeで確認したローカルファイルとウィンドウの状態を計測プロセスに通知する。 */
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, mkdtemp, writeFile } from "node:fs/promises";
+import { access, lstat, mkdtemp, open, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -25,7 +25,7 @@ type Observation =
 /** 旧来の試験用計測と、アプリの登録済み案件を使う計測の区別。 */
 type RecordingOptions =
   | { kind: "prototype"; fixtures: Fixtures }
-  | { kind: "catalog"; database: string };
+  | { kind: "catalog"; database: string; onConnected?: () => void };
 
 /** 起動元に応じて記憶済みの実行ファイルを使い、自動接続の待機だけを取り消せるようにする。 */
 interface RecordingStart {
@@ -35,6 +35,32 @@ interface RecordingStart {
 
 /** サイドバーに表示する、このウィンドウのプロジェクト計測の接続状態。 */
 type CatalogState = "stopped" | "connecting" | "connected" | "stopping";
+
+/** 最初の照会が届くまでは接続済みと表示しない。 */
+const connectionLabels = {
+  stopped: ["未接続", "パネルで「接続する」を押してください。"],
+  connecting: ["接続中", "TimeInlay 本体を起動してお待ちください。"],
+  connected: ["接続済み", "登録したファイルをエディターで操作すると計測します。"],
+  stopping: ["切断中", "記録を確定しています。"],
+};
+
+/** このウィンドウの計測プロセスが確認した停止理由だけを案内する。 */
+const observationLabels = {
+  outside: ["対象外", "登録先のフォルダーとプロジェクトの自動計測設定を確認してください。"],
+  idle: ["操作待ち", "エディターで操作すると計測を再開します。"],
+  locked: ["ロック中", "ロック解除後にエディターで操作してください。"],
+  sleeping: ["スリープ中", "復帰後にエディターで操作してください。"],
+  vscode_window_unconfirmed: ["表示を確認", "ステータスバーと TimeInlay の項目を表示してください。"],
+  connection_error: ["確認待ち", "ローカルファイルを開いてエディター内をクリックしてください。"],
+  storage_error: ["保存エラー", "TimeInlay 本体で保存状態を確認してください。"],
+  permission_denied: ["権限を確認", "TimeInlay 本体で連携手順を確認してください。"],
+  not_configured: ["未設定", "TimeInlay 本体で計測対象を登録してください。"],
+  connection_lost: ["接続エラー", "TimeInlay 本体を確認してから再接続してください。"],
+};
+
+/** 状態の通知がないときは実際に計測中かどうかを推測しない。 */
+type CatalogHint = keyof typeof observationLabels | "connected";
+const statusLabels = { ...connectionLabels, ...observationLabels };
 
 /** 計測側から届く対象照会、本体未起動、確定済み終了の通知。 */
 type RecorderMessage = { kind: "sample"; sequence: number }
@@ -52,13 +78,45 @@ let starting: RecordingOptions["kind"] | undefined;
 let deactivating = false;
 let automaticStart: AbortController | undefined;
 let catalogWindowKey: string | undefined;
+let windowMarker: vscode.StatusBarItem | undefined;
 
 /** 計測プロセスと起動処理の状態から、サイドバーの案内と操作を切り替える。 */
 function refreshCatalogView(): void {
   const session = activeSession?.options.kind === "catalog" ? activeSession : undefined;
   const connecting = starting === "catalog" || automaticStart?.signal.aborted === false;
   const state = session?.catalogState ?? (connecting ? "connecting" : "stopped");
+  const hint = state === "connected" ? session?.hint ?? "connected" : state;
+  if (windowMarker) {
+    const [label, detail] = statusLabels[hint];
+    windowMarker.text = `$(clock) TimeInlay ${label}`;
+    windowMarker.tooltip = `${detail}\nクリックして接続パネルを開きます。`;
+  }
+  void vscode.commands.executeCommand("setContext", "timeinlay.catalogHint", hint);
   void vscode.commands.executeCommand("setContext", "timeinlay.catalogState", state);
+}
+
+/** 本体と同じ上限でウィンドウ別の状態名だけを読む。未通知なら接続の事実だけを示す。 */
+async function readCatalogHint(database: string): Promise<CatalogHint> {
+  const path = `${database}.recording.vscode-window-${windowKey()}.status`;
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > 32) {
+      return "connected";
+    }
+    const file = await open(path, "r");
+    try {
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(33));
+      const marker = buffer.toString("utf8", 0, bytesRead);
+      if (Object.hasOwn(observationLabels, marker)) {
+        return marker as CatalogHint;
+      }
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // 状態の通知がなくても照会への応答と計測は続ける。
+  }
+  return "connected";
 }
 
 /** Rustから届いた行を検証し、既知の通知だけを受け付ける。 */
@@ -112,13 +170,11 @@ function windowKey(): string {
   return catalogWindowKey;
 }
 
-/** 停止操作を持つステータス項目を、そのウィンドウの照合に使う。 */
+/** 未接続でも接続パネルを開けるようにし、計測時は同じ識別子でウィンドウを照合する。 */
 function createWindowMarker(key: string): vscode.StatusBarItem {
   const item = vscode.window.createStatusBarItem(`catalog-window.${key}`, vscode.StatusBarAlignment.Left);
   item.name = "TimeInlay のプロジェクト計測";
-  item.text = "$(clock) TimeInlay";
-  item.tooltip = "TimeInlay のプロジェクト計測を終了する";
-  item.command = "timeinlay.stopCatalogRecording";
+  item.command = "timeinlay.recording.focus";
   return item;
 }
 
@@ -128,7 +184,7 @@ class RecordingSession {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>
     | ChildProcessByStdio<Writable, null, null>;
   private readonly exited: Promise<boolean>;
-  private readonly windowMarker?: vscode.StatusBarItem;
+  hint: CatalogHint = "connected";
   private requestLine = Buffer.alloc(0);
   private listeners: vscode.Disposable[] = [];
   private timer?: NodeJS.Timeout;
@@ -151,27 +207,14 @@ class RecordingSession {
       args.push(String(process.ppid));
     }
     if (options.kind === "catalog") {
-      const key = windowKey();
-      this.windowMarker = createWindowMarker(key);
-      args.push(key);
+      args.push(windowKey());
     }
     if (automatic) {
       args.push("--wait-for-desktop");
     }
-    try {
-      this.child = pullMode
-        ? spawn(executable, args, {
-          stdio: ["pipe", "pipe", "ignore"],
-          windowsHide: true,
-        })
-        : spawn(executable, args, {
-          stdio: ["pipe", "ignore", "ignore"],
-          windowsHide: true,
-        });
-    } catch (error) {
-      this.windowMarker?.dispose();
-      throw error;
-    }
+    this.child = pullMode
+      ? spawn(executable, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+      : spawn(executable, args, { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     this.spawned = new Promise<boolean>((resolve) => {
       this.child.once("spawn", () => resolve(true));
       this.child.on("error", () => {
@@ -194,7 +237,6 @@ class RecordingSession {
       this.child.once("close", (code) => {
         this.closed = true;
         this.stopObserving();
-        this.windowMarker?.dispose();
         if (activeSession === this) {
           activeSession = undefined;
           refreshCatalogView();
@@ -204,9 +246,11 @@ class RecordingSession {
         } else if ((!this.stopping || this.applicationShutdown)
           && !(this.desktopUnavailable && code === 0 && !this.failed)) {
           const label = recordingLabels[this.options.kind];
-          const message = this.backpressure
-            ? `${label}への通知が滞ったため停止しました。実行ファイルと空き容量を確認してください。`
-            : `${label}との接続が終了しました。実行ファイルと空き容量を確認してください。`;
+          const message = this.options.kind === "catalog" && !this.sampled
+            ? "TimeInlay に接続できませんでした。本体を起動し、時計アイコンから「接続する」を押してください。"
+            : this.backpressure
+              ? `${label}への通知が滞ったため停止しました。実行ファイルと空き容量を確認してください。`
+              : `${label}との接続が終了しました。実行ファイルと空き容量を確認してください。`;
           void vscode.window.showErrorMessage(message);
         }
         resolve(code === 0 && !this.failed);
@@ -234,6 +278,19 @@ class RecordingSession {
       return "stopping";
     }
     return this.sampled ? "connected" : "connecting";
+  }
+
+  /** 計測の応答とは独立に状態を読み、終了済みセッションの通知で表示を戻さない。 */
+  private async updateHint(database: string): Promise<void> {
+    const hint = await readCatalogHint(database);
+    if (activeSession !== this || this.stopping || this.failed) {
+      return;
+    }
+    if (hint !== this.hint) {
+      this.hint = hint;
+      refreshCatalogView();
+    }
+    this.timer = setTimeout(() => void this.updateHint(database), 750);
   }
 
   /** 照会型の計測では切り替えを即時通知し、旧来の試作では状態そのものを送る。 */
@@ -355,10 +412,11 @@ class RecordingSession {
         this.stopObserving();
       } else {
         if (!this.sampled) {
-          this.windowMarker?.show();
           this.sampled = true;
           if (this.options.kind === "catalog") {
+            this.options.onConnected?.();
             refreshCatalogView();
+            void this.updateHint(this.options.database);
           }
         }
         this.publish(message.sequence);
@@ -487,9 +545,15 @@ async function startRecording(
     if (!executable || deactivating || startupSignal?.aborted) {
       return false;
     }
+    // 実行ファイルを取り違えても、その選択を次回の自動接続に残さない。
+    const onConnected = automatic || remembered ? undefined : () => {
+      void Promise.resolve(context.globalState.update(catalogExecutableKey, executable)).catch(() => {
+        void vscode.window.showWarningMessage("自動起動に使う実行ファイルを記憶できませんでした。");
+      });
+    };
     const options: RecordingOptions = database === undefined
       ? { kind: "prototype", fixtures: await createFixtures() }
-      : { kind: "catalog", database };
+      : { kind: "catalog", database, onConnected };
     if (deactivating) {
       return false;
     }
@@ -497,16 +561,8 @@ async function startRecording(
     activeSession = session;
     if (await session.spawned && activeSession === session && !deactivating) {
       session.observe();
-      if (!automatic) {
-        const message = kind === "prototype"
-          ? "試作実行ファイルを起動しました。「試験ファイルを開く」で試験を進めてください。"
-          : "プロジェクトの計測プロセスを起動しました。「プロジェクトの計測を終了」で停止できます。";
-        void vscode.window.showInformationMessage(message);
-        if (kind === "catalog" && !remembered) {
-          await Promise.resolve(context.globalState.update(catalogExecutableKey, executable)).catch(() => {
-            void vscode.window.showWarningMessage("自動起動に使う実行ファイルを記憶できませんでした。");
-          });
-        }
+      if (kind === "prototype") {
+        void vscode.window.showInformationMessage("試作実行ファイルを起動しました。「試験ファイルを開く」で試験を進めてください。");
       }
     }
     return automatic ? session.shouldRetryAtStartup() : false;
@@ -542,7 +598,7 @@ async function startCatalogAtStartup(context: vscode.ExtensionContext): Promise<
       }
     }
     if (!signal.aborted) {
-      void vscode.window.showWarningMessage("TimeInlay本体の起動を確認できませんでした。本体を起動してからプロジェクト計測を開始してください。");
+      void vscode.window.showWarningMessage("TimeInlay 本体を起動してから、時計アイコンの「接続する」を押してください。");
     }
   } catch {
     // 停止や拡張終了による待機の取消後は再接続しない。
@@ -557,8 +613,22 @@ async function startCatalogAtStartup(context: vscode.ExtensionContext): Promise<
 /** 利用者が選択した端末内の実行ファイルだけを計測に渡す。 */
 async function selectExecutable(kind: RecordingOptions["kind"]): Promise<string | undefined> {
   const executableLabel = kind === "prototype" ? "試作実行ファイル" : "計測実行ファイル";
+  let defaultUri: vscode.Uri | undefined;
+  const local = process.env.LOCALAPPDATA;
+  if (kind === "catalog" && process.platform === "win32" && local && isLocalAbsolutePath(local)) {
+    const installed = join(local, "TimeInlay", "timeinlay-prototype.exe");
+    try {
+      if ((await stat(installed)).isFile()) {
+        defaultUri = vscode.Uri.file(installed);
+      }
+    } catch {
+      // 標準以外のインストール先でも手動で選択できるようにする。
+    }
+  }
   const files = await vscode.window.showOpenDialog({
-    title: `TimeInlay の${executableLabel}を選択`,
+    defaultUri,
+    title: kind === "catalog" && process.platform === "win32"
+      ? "TimeInlay の計測ツール timeinlay-prototype.exe を選択" : `TimeInlay の${executableLabel}を選択`,
     openLabel: `${executableLabel}を選択`,
     canSelectMany: false,
     canSelectFolders: false,
@@ -630,17 +700,34 @@ async function stopRecording(kind: RecordingOptions["kind"]): Promise<void> {
   if (await session.stop()) {
     const message = session.options.kind === "prototype"
       ? `試作計測を終了しました。試験DB：${session.options.fixtures.database}`
-      : "プロジェクトの計測を終了しました。";
+      : "このウィンドウの接続を解除しました。時計アイコンから再接続できます。";
     void vscode.window.showInformationMessage(message);
   } else {
     void vscode.window.showErrorMessage(`${label}を正常に終了できませんでした。`);
   }
 }
 
+/** この端末での次回起動時の接続だけを変更し、現在の計測は維持する。 */
+async function setAutoStart(enabled: boolean): Promise<void> {
+  try {
+    await vscode.workspace.getConfiguration("timeinlay")
+      .update("autoStart", enabled, vscode.ConfigurationTarget.Global);
+  } catch {
+    void vscode.window.showErrorMessage("自動接続を変更できませんでした。VS Code の設定で TimeInlay を確認してください。");
+  }
+}
+
 /** 試験とプロジェクト計測のコマンドを登録し、サイドバーの状態を表示する。 */
 export function activate(context: vscode.ExtensionContext): void {
   deactivating = false;
+  if ((process.platform === "win32" || process.platform === "darwin")
+    && vscode.env.uiKind === vscode.UIKind.Desktop && vscode.env.remoteName === undefined) {
+    windowMarker = createWindowMarker(windowKey());
+    context.subscriptions.push(windowMarker);
+  }
   context.subscriptions.push(
+    vscode.commands.registerCommand("timeinlay.enableAutoStart", () => setAutoStart(true)),
+    vscode.commands.registerCommand("timeinlay.disableAutoStart", () => setAutoStart(false)),
     vscode.commands.registerCommand("timeinlay.startPrototype", () => startRecording("prototype", context)),
     vscode.commands.registerCommand("timeinlay.openFixture", openFixture),
     vscode.commands.registerCommand("timeinlay.stopPrototype", () => stopRecording("prototype")),
@@ -659,6 +746,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
   refreshCatalogView();
+  windowMarker?.show();
   if (vscode.workspace.getConfiguration("timeinlay").get("autoStart", false)) {
     void startCatalogAtStartup(context);
   }
@@ -669,4 +757,5 @@ export async function deactivate(): Promise<void> {
   deactivating = true;
   automaticStart?.abort();
   await activeSession?.stop();
+  windowMarker = undefined;
 }

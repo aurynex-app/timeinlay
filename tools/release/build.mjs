@@ -154,8 +154,11 @@ function packageExtensions(output, staging) {
   writeFileSync(join(stage, "package.json"), JSON.stringify(extension, null, 2));
   writeFileSync(join(stage, "README.md"),
     "# TimeInlay\n\nVS Codeの作業をTimeInlayのプロジェクトへ記録します。\n\n" +
-    "TimeInlayを起動してから、VS Code左側のTimeInlayを開き、「計測を開始」を選びます。\n" +
-    "実行ファイルを選んだことがあれば、次回からそのファイルで接続します。\n");
+    "1. TimeInlay 本体で自動計測をオンにし、作業フォルダーを「VS Code のフォルダー」として登録します。\n" +
+    "2. VS Code 左側の時計か下部の「TimeInlay」をクリックし、「接続する」を押します。\n" +
+    "3. 初回はインストール先の timeinlay-prototype.exe（macOS では timeinlay-prototype）を選びます。\n" +
+    "4. 「接続済み」になったら、登録したフォルダー内のファイルをエディターで操作します。\n\n" +
+    "パネルから次回起動時の自動接続を設定できます。今の接続を終了するときは「接続を解除」を押します。\n");
   run(process.execPath, [
     vsce, "package", "--no-dependencies", "--allow-missing-repository", "--skip-license",
     "--out", join(output, `TimeInlay-VSCode-${version}.vsix`),
