@@ -1,0 +1,93 @@
+# Build, check, and run the Windows development version.
+# Keep comments ASCII for NMAKE on Windows.
+
+CODE = code.cmd
+OBSERVE_ARGS =
+TERMINAL_TRIAL_SECONDS = 25
+
+build: extension-deps recording-tools
+	npm.cmd --prefix extensions/vscode run compile
+
+recording-tools:
+	cargo build --locked --target-dir target --bins
+	copy /y tools\windows-terminal-observation\connect-catalog.ps1 target\debug\connect-catalog.ps1 >nul
+
+# Use cmd.exe to resolve the VS Code CLI from paths with spaces.
+debug: build
+	cmd.exe /d /c $(CODE) --new-window --user-data-dir="$(MAKEDIR)\target\vscode-windows-trial" --extensions-dir="$(MAKEDIR)\target\vscode-windows-extensions" --extensionDevelopmentPath="$(MAKEDIR)\extensions\vscode"
+
+check: extension-deps chrome-check
+	cargo fmt --check
+	cargo clippy --locked --all-targets -- -D warnings
+	cargo test --locked
+	npm.cmd --prefix extensions/vscode run check
+	npm.cmd --prefix extensions/vscode run test:windows
+
+extension-deps:
+	npm.cmd --prefix extensions/vscode ci
+
+chrome-build: chrome-deps
+	npm.cmd --prefix extensions/chrome run compile
+
+chrome-check: chrome-deps
+	npm.cmd --prefix extensions/chrome run check
+	npm.cmd --prefix extensions/chrome test
+
+chrome-deps:
+	npm.cmd --prefix extensions/chrome ci
+
+chrome-record-build: chrome-build
+	cargo build --locked --target-dir target --bin timeinlay-chrome-host
+
+chrome-record-check:
+	cargo test --locked --bin timeinlay-chrome-host --test chrome_native_trial
+
+chrome-host-manifest:
+	node tools/chrome-trial/create-manifest.mjs "$(CHROME_EXTENSION_ID)"
+
+observe:
+	cargo run --locked --bin timeinlay-windows-observation -- $(OBSERVE_ARGS)
+
+observe-terminal:
+	cargo run --locked --bin timeinlay-windows-observation -- --terminal-tabs $(OBSERVE_ARGS)
+
+verify-terminal-pairing:
+	cargo run --locked --bin timeinlay-windows-observation -- --terminal-pairing tools/windows-terminal-observation/pairing-shell.ps1
+
+verify-terminal-recording:
+	cargo run --locked --bin timeinlay-windows-observation -- --terminal-recording tools/windows-terminal-observation/pairing-shell.ps1
+
+verify-terminal-prompt:
+	cargo run --locked --bin timeinlay-windows-observation -- --terminal-prompt tools/windows-terminal-observation/pairing-shell.ps1
+
+record-terminal-trial:
+	cargo run --locked --bin timeinlay-windows-observation -- --terminal-live tools/windows-terminal-observation/pairing-shell.ps1 $(TERMINAL_TRIAL_SECONDS)
+
+observe-build:
+	cargo build --locked --bin timeinlay-windows-observation
+
+report: report-compile recording-tools
+	cargo run --locked --manifest-path src-tauri/Cargo.toml --target-dir target
+
+report-build: report-compile recording-tools
+	cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir target
+
+report-check: report-compile
+	npm.cmd --prefix report-ui run check
+	cargo fmt --manifest-path src-tauri/Cargo.toml --check
+	cargo clippy --locked --manifest-path src-tauri/Cargo.toml --target-dir target --all-targets -- -D warnings
+
+report-compile:
+	npm.cmd --prefix report-ui ci
+	npm.cmd --prefix report-ui run compile
+
+release: release-app release-extensions
+
+release-app: report-compile release-deps
+	node tools/release/build.mjs app
+
+release-extensions: extension-deps chrome-deps release-deps
+	node tools/release/build.mjs extensions
+
+release-deps:
+	npm.cmd --prefix tools/release ci --ignore-scripts

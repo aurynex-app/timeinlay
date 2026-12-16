@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["dmg"],
+    "icon": ["../target/release-sidecars/icons/icon.icns"],
+    "externalBin": [
+      "../target/release-sidecars/timeinlay-prototype",
+      "../target/release-sidecars/timeinlay-chrome-host",
+      "../target/release-sidecars/timeinlay-macos-terminal",
+      "../target/release-sidecars/timeinlay-chrome-macos-observer",
+      "../target/release-sidecars/timeinlay-terminal-macos-observer"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "entitlements": "Entitlements.plist"
+    }
+  }
+}

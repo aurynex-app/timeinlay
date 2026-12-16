@@ -1,0 +1,24 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "externalBin": [
+      "../target/release-sidecars/timeinlay-prototype",
+      "../target/release-sidecars/timeinlay-chrome-host",
+      "../target/release-sidecars/timeinlay-windows-observation"
+    ],
+    "resources": {
+      "../target/release-sidecars/connect-catalog.ps1": "connect-catalog.ps1",
+      "windows/LICENSE-TAURI-MIT": "licenses/TAURI-NSIS-MIT.txt"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Japanese"],
+        "template": "windows/installer.nsi",
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    }
+  }
+}

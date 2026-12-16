@@ -1,0 +1,196 @@
+{
+  "name": "timeinlay-prototype",
+  "displayName": "TimeInlay 試作",
+  "description": "試験用ファイルとWindows・macOSで登録したプロジェクトのTimeInlay計測を提供します。",
+  "publisher": "timeinlay",
+  "version": "0.0.1",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "virtualWorkspaces": false
+  },
+  "main": "./out/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "timeinlay",
+          "title": "TimeInlay",
+          "icon": "media/clock.svg"
+        }
+      ]
+    },
+    "views": {
+      "timeinlay": [
+        {
+          "id": "timeinlay.recording",
+          "name": "プロジェクト計測",
+          "icon": "media/clock.svg",
+          "when": "(isWindows || isMac) && !remoteName"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "timeinlay.recording",
+        "contents": "未接続\nTimeInlay 本体を起動してから、このウィンドウを接続します。\n[接続する](command:timeinlay.startCatalogFromView)",
+        "when": "timeinlay.catalogState == stopped"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "初回は TimeInlay のインストール先にある timeinlay-prototype.exe を選んでください。",
+        "when": "timeinlay.catalogState == stopped && isWindows"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "初回は TimeInlay.app 内の Contents/MacOS/timeinlay-prototype を選んでください。",
+        "when": "timeinlay.catalogState == stopped && isMac"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "接続できないときは[計測ツールを選び直す](command:timeinlay.startCatalogRecording)",
+        "when": "timeinlay.catalogState == stopped"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "接続中…\nTimeInlay 本体を起動し、ファイル選択画面が開いたら計測ツールを選んでください。",
+        "when": "timeinlay.catalogState == connecting"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "接続済み\n登録したファイルを開き、エディター内で操作すると計測が始まります。\nフォルダー全体を計測するには、本体の「プロジェクト・計測対象」で「VS Code のフォルダー」を選び、自動計測をオンにしてください。",
+        "when": "timeinlay.catalogHint == connected"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "Codex 計測中\n送信前の指示入力も作業時間に含まれます。",
+        "when": "timeinlay.catalogHint == recording"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "生成待ちを計測中\n生成を待つ間は、このウィンドウの Codex チャットを前面にしておいてください。",
+        "when": "timeinlay.catalogHint == generating"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "Codex 操作待ち\nこのウィンドウの Codex チャットで入力やスクロールをすると計測を開始します。",
+        "when": "timeinlay.catalogHint == ready"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "Codex 確認待ち\n登録したフォルダーを1つだけ開き、下部に TimeInlay を表示して Codex の入力欄をクリックしてください。",
+        "when": "timeinlay.catalogHint == unconfirmed"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "保存エラー\n計測を停止しました。TimeInlay 本体で保存状態と空き容量を確認してください。",
+        "when": "timeinlay.catalogHint == storage_error"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "接続を解除しています。",
+        "when": "timeinlay.catalogState == stopping"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "現在の作業は計測対象外です。登録したパスと種類を確認してください。",
+        "when": "timeinlay.catalogHint == outside"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "「表示」→「外観」でステータスバーを表示し、バーの右クリックで TimeInlay を表示してください。",
+        "when": "timeinlay.catalogHint == vscode_window_unconfirmed"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "Codex の計測はオフです。\n[Codex の計測をオンにする](command:timeinlay.enableCodex)",
+        "when": "isWindows && !config.timeinlay.trackCodex"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "Codex の計測はオンです。\n[Codex の計測をオフにする](command:timeinlay.disableCodex)",
+        "when": "isWindows && config.timeinlay.trackCodex"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "登録したフォルダーを1つだけ開くと、前面の Codex チャットでの指示入力と生成待ちをそのプロジェクトに加えます。実際の計測状態は下部の TimeInlay に表示されます。",
+        "when": "isWindows"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "次回起動時の自動接続はオフです。[オンにする](command:timeinlay.enableAutoStart)",
+        "when": "!config.timeinlay.autoStart"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "次回起動時の自動接続はオンです。[オフにする](command:timeinlay.disableAutoStart)",
+        "when": "config.timeinlay.autoStart"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "[接続を解除](command:timeinlay.stopCatalogRecording)",
+        "when": "timeinlay.catalogState == connected"
+      }
+    ],
+    "configuration": {
+      "title": "TimeInlay",
+      "properties": {
+        "timeinlay.autoStart": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "以前に計測実行ファイルを選んでいれば、VS Codeの次回起動時からプロジェクト計測を開始します。"
+        },
+        "timeinlay.trackCodex": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "Windows で登録したローカルフォルダーを1つだけ開いているとき、前面の Codex チャットでの操作と生成待ちをそのプロジェクトの作業時間に含めます。"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "timeinlay.startPrototype",
+        "category": "TimeInlay",
+        "title": "試作計測を開始"
+      },
+      {
+        "command": "timeinlay.openFixture",
+        "category": "TimeInlay",
+        "title": "試験ファイルを開く"
+      },
+      {
+        "command": "timeinlay.stopPrototype",
+        "category": "TimeInlay",
+        "title": "試作計測を終了"
+      },
+      {
+        "command": "timeinlay.startCatalogRecording",
+        "category": "TimeInlay",
+        "title": "プロジェクトの計測を開始",
+        "enablement": "isWindows || isMac"
+      },
+      {
+        "command": "timeinlay.stopCatalogRecording",
+        "category": "TimeInlay",
+        "title": "プロジェクトの計測を終了",
+        "enablement": "isWindows || isMac"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "compile": "tsc",
+    "test:windows": "npm run compile && node --test tests/windows-observation.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.100.0",
+    "typescript": "~5.9.3"
+  }
+}
