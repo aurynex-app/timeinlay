@@ -81,7 +81,10 @@ function buildDesktop() {
     copyFileSync(join(root, "tools", "windows-terminal-observation", "connect-catalog.ps1"), join(sidecars, "connect-catalog.ps1"));
   }
   const signing = process.env.TIMEINLAY_SIGNING_CONFIG;
-  const signingOptions = signing ? ["--config", resolve(root, signing)] : ["--no-sign"];
+  const signingOptions = signing ? ["--config", resolve(root, signing)] : [];
+  if (!signing && platform === "windows") {
+    signingOptions.push("--no-sign");
+  }
   const windowsNsis = platform === "windows" && signing ? join(profile, "bundle", "nsis") : null;
   const previousNsis = windowsNsis === null ? null : snapshotWindowsNsis(windowsNsis);
   // 公証サービスへの送信は配布ビルドと独立。署名を指定した場合にも認証情報を渡さない。
@@ -89,9 +92,17 @@ function buildDesktop() {
     "APPLE_API_KEY", "APPLE_API_KEY_PATH", "APPLE_KEYCHAIN_PROFILE"]) {
     delete env[key];
   }
-  run(process.execPath, [
-    tauri, "build", "--target", target, "--config", config, ...signingOptions, "--ci", "--", "--locked",
-  ], { env });
+  const options = ["--target", target, "--config", config, ...signingOptions, "--ci"];
+  if (platform === "macos") {
+    // 新しいCargoの build/timeinlay-prototype ディレクトリと同名の実行ファイルが
+    // tauri-build のコピー先で衝突するため、計測ツールは .app の作成時だけ同梱する。
+    run(process.execPath, [
+      tauri, "build", ...options, "--no-bundle", "--config", '{"bundle":{"externalBin":[]}}', "--", "--locked",
+    ], { env });
+    run(process.execPath, [tauri, "bundle", ...options], { env });
+  } else {
+    run(process.execPath, [tauri, "build", ...options, "--", "--locked"], { env });
+  }
   if (previousNsis !== null) {
     verifyNewWindowsNsis(windowsNsis, previousNsis);
   }

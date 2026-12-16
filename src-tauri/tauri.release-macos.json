@@ -1,7 +1,7 @@
 {
   "bundle": {
     "active": true,
-    "targets": ["dmg"],
+    "targets": ["app", "dmg"],
     "icon": ["../target/release-sidecars/icons/icon.icns"],
     "externalBin": [
       "../target/release-sidecars/timeinlay-prototype",
@@ -12,6 +12,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0",
+      "signingIdentity": "-",
       "entitlements": "Entitlements.plist"
     }
   }

@@ -444,5 +444,5 @@ func runCatalogStream() -> Int32 {
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { return EXIT_FAILURE }
     }
-    return TerminalCatalogStream().run()
+    return withExtendedLifetime(TerminalCatalogStream()) { $0.run() }
 }

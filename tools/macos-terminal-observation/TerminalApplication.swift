@@ -134,7 +134,7 @@ struct FrontTerminal {
             | AESendMode(kAEDontRecord) | doNotPromptForUserConsent
         var reply = AppleEvent()
         let status = withExtendedLifetime(request) {
-            AESendMessage(event, &reply, mode, timeoutTicks)
+            AESendMessage(event, &reply, mode, Int(timeoutTicks))
         }
         guard status == noErr else {
             AEDisposeDesc(&reply)
