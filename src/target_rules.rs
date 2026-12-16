@@ -12,6 +12,8 @@ const PATH_SEPARATOR: u8 = MAIN_SEPARATOR as u8;
 #[derive(Clone, Copy, Debug)]
 pub enum RuleObservation<'a> {
     VscodeFile(&'a Path),
+    /// 前面の VS Code で確認した作業フォルダーの絶対パス。
+    VscodeWorkspace(&'a Path),
     TerminalDirectory(&'a Path),
     GoogleDocument(&'a GoogleDocument),
     TerminalDirectoryUnknown,
@@ -46,7 +48,9 @@ pub fn resolve(
         RuleObservation::Outside => return RuleResolution::Outside,
         RuleObservation::Unavailable => return RuleResolution::Unavailable,
         RuleObservation::TerminalDirectoryUnknown => return RuleResolution::Unclassified,
-        RuleObservation::VscodeFile(path) | RuleObservation::TerminalDirectory(path)
+        RuleObservation::VscodeFile(path)
+        | RuleObservation::VscodeWorkspace(path)
+        | RuleObservation::TerminalDirectory(path)
             if !is_native_path(path.as_os_str()) =>
         {
             return RuleResolution::Unavailable;
@@ -98,7 +102,8 @@ fn match_rank(observation: RuleObservation<'_>, target: &RuleTarget) -> Option<M
         {
             folder_rank(path, observed)
         }
-        (RuleObservation::TerminalDirectory(observed), RuleTarget::TerminalFolder { path }) => {
+        (RuleObservation::VscodeWorkspace(observed), RuleTarget::VscodeFolder { path })
+        | (RuleObservation::TerminalDirectory(observed), RuleTarget::TerminalFolder { path }) => {
             folder_rank(path, observed)
         }
         (
@@ -390,6 +395,60 @@ mod tests {
         assert_eq!(
             resolve(&projects, &rules, observation),
             RuleResolution::Disabled
+        );
+    }
+
+    /// 作業フォルダーは VS Code のフォルダーだけに照合し、同じ場所と親のうち最深を選ぶ。
+    #[test]
+    fn resolves_vscode_workspaces_only_against_registered_folders() {
+        let mut projects = [
+            project(1, ProjectStatus::Ongoing, true),
+            project(2, ProjectStatus::Ongoing, true),
+        ];
+        let path = local_path(&["作業", "内側"]);
+        let folder = RuleTarget::VscodeFolder { path: path.clone() };
+        let rules = [
+            rule(1, 1, RuleTarget::VscodeFile { path: path.clone() }),
+            rule(2, 1, RuleTarget::TerminalFolder { path: path.clone() }),
+            rule(
+                3,
+                1,
+                RuleTarget::VscodeFolder {
+                    path: local_path(&["作業"]),
+                },
+            ),
+            rule(4, 2, folder.clone()),
+            rule(5, 1, folder),
+        ];
+        let workspace = RuleObservation::VscodeWorkspace(Path::new(&path));
+        for (count, expected) in [
+            (2, RuleResolution::Outside),
+            (3, RuleResolution::Project(1)),
+            (4, RuleResolution::Project(2)),
+            (5, RuleResolution::Unclassified),
+        ] {
+            assert_eq!(resolve(&projects, &rules[..count], workspace), expected);
+        }
+        projects[1].tracking_enabled = false;
+        assert_eq!(
+            resolve(&projects, &rules[..4], workspace),
+            RuleResolution::Disabled
+        );
+        assert_eq!(
+            resolve(
+                &projects,
+                &rules[3..4],
+                RuleObservation::VscodeFile(Path::new(&path))
+            ),
+            RuleResolution::Outside
+        );
+        assert_eq!(
+            resolve(
+                &projects,
+                &rules,
+                RuleObservation::VscodeWorkspace(Path::new("内側"))
+            ),
+            RuleResolution::Unavailable
         );
     }
 

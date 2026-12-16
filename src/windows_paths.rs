@@ -94,24 +94,30 @@ impl TrialPaths {
     }
 }
 
-/// 案件判定に使う、Windowsが確認できたローカルファイルのパスだけを残す。
+/// プロジェクト判定に使うローカルパスを、応答で指定された種類で照合する。
 pub(crate) fn confirm_catalog(observation: Observation) -> Observation {
     match observation {
-        Observation::File(path) => {
-            confirmed_path(&path).map_or(Observation::Unavailable, Observation::File)
-        }
+        Observation::File(path) => confirmed_path(&path, |candidate, drive| {
+            let parent = verified_parent(candidate.parent()?, drive)?;
+            verified_file(candidate, &parent)
+        })
+        .map_or(Observation::Unavailable, Observation::File),
+        Observation::Workspace(path) => confirmed_path(&path, verified_parent)
+            .map_or(Observation::Unavailable, Observation::Workspace),
         other => other,
     }
 }
 
-/// 固定ドライブ上の通常ファイルを照合し、ドライブ以降の表記も一致した場合だけ採用する。
-fn confirmed_path(candidate: &Path) -> Option<PathBuf> {
+/// 固定ドライブ上の物理パスを照合し、ドライブ以降の表記も一致した場合だけ採用する。
+fn confirmed_path(
+    candidate: &Path,
+    verify: impl FnOnce(&Path, u8) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     let spelling = candidate
         .to_str()
         .filter(|path| validate_local_path(path))?;
     let drive = ordinary_drive(candidate)?;
-    let parent = verified_parent(candidate.parent()?, drive)?;
-    let physical = verified_file(candidate, &parent)?;
+    let physical = verify(candidate, drive)?;
     let path = physical.to_str()?.strip_prefix(r"\\?\")?;
     // VS CodeのURIが変換したドライブ文字は、固定ドライブと同じDOSボリュームを確認してからOS表記にそろえる。
     (spelling.get(3..)? == path.get(3..)?).then(|| PathBuf::from(path))
@@ -180,6 +186,37 @@ mod tests {
     //! 実際のWindowsファイルシステムに架空ファイルを作り、登録結果を照合する。
 
     use super::*;
+
+    /// 作業フォルダーは実在する通常のディレクトリだけを採用する。
+    #[test]
+    fn workspace_requires_a_verified_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let physical = fs::canonicalize(dir.path())?;
+        let root = physical
+            .to_str()
+            .and_then(|p| p.strip_prefix(r"\\?\"))
+            .ok_or("試験フォルダーを確認できませんでした。")?;
+        let folder = Path::new(root).join("Project");
+        fs::create_dir(&folder)?;
+        let file = folder.join("README.md");
+        fs::write(&file, "")?;
+        assert!(matches!(
+            confirm_catalog(Observation::Workspace(folder.clone())),
+            Observation::Workspace(path) if path == folder
+        ));
+        for invalid in [
+            file,
+            folder.with_file_name("project"),
+            folder.join("Missing"),
+            PathBuf::from(r"\\server\share\Project"),
+        ] {
+            assert!(matches!(
+                confirm_catalog(Observation::Workspace(invalid)),
+                Observation::Unavailable
+            ));
+        }
+        Ok(())
+    }
 
     /// OSが確認したドライブ表記を使い、ファイル名の表記と実在を厳密に照合する。
     #[test]

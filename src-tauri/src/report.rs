@@ -1,15 +1,16 @@
 //! 案件DBの集計結果を画面へ返し、同じ結果をCSVの保存に使う。
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use timeinlay_prototype::history::{HistoryPosition, HistoryView, read_report_history};
-use timeinlay_prototype::report::Report;
+use timeinlay_prototype::report::{Report, ReportDay};
 use timeinlay_prototype::report_catalog::{
     ReportDetailsScope, ReportInput, ReportProject, generate_catalog_report_with_details,
-    report_projects,
+    read_report_day, report_projects,
 };
 use timeinlay_prototype::report_csv::export_csv_new;
 use timeinlay_prototype::report_preferences::{
@@ -114,16 +115,41 @@ pub(crate) async fn get_report(
     .map_err(|_| "集計処理が中断されました。もう一度お試しください。")?
 }
 
+/// カレンダーで選択した日の重複を除いた稼働時間帯だけを返す。
+#[tauri::command]
+pub(crate) async fn get_report_day(
+    app: AppHandle,
+    id: String,
+    date: String,
+) -> Result<Option<ReportDay>, &'static str> {
+    read_current_details(app, id, move |path, scope| {
+        read_report_day(path, &date, scope)
+    })
+    .await
+}
+
 /// 表示中の集計と同じ期間・案件・確定世代の区間明細をページで返す。
 #[tauri::command]
 pub(crate) async fn get_report_details(
     app: AppHandle,
-    state: State<'_, ReportState>,
     id: String,
     before: Option<HistoryPosition>,
 ) -> Result<Option<HistoryView>, &'static str> {
+    read_current_details(app, id, move |path, scope| {
+        read_report_history(path, before, scope)
+    })
+    .await
+}
+
+/// 日別と期間全体の両方で、読み取りの前後に集計IDが有効か確認する。
+async fn read_current_details<T: Send + 'static>(
+    app: AppHandle,
+    id: String,
+    read: impl FnOnce(&Path, &ReportDetailsScope) -> Result<Option<T>, &'static str> + Send + 'static,
+) -> Result<Option<T>, &'static str> {
     let path = crate::projects::catalog_path(&app)?;
     let scope = {
+        let state = app.state::<ReportState>();
         let session = state.0.lock().map_err(|_| SESSION_ERROR)?;
         current_details_scope(&session, &id).cloned()
     };
@@ -131,7 +157,7 @@ pub(crate) async fn get_report_details(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let page = read_report_history(&path, before, &scope)?;
+        let page = read(&path, &scope)?;
         let state = app.state::<ReportState>();
         let session = state.0.lock().map_err(|_| SESSION_ERROR)?;
         Ok(page.filter(|_| current_details_scope(&session, &id).is_some()))
@@ -188,4 +214,42 @@ pub(crate) async fn save_csv(
     })
     .await
     .map_err(|_| "CSVの保存処理が中断されました。もう一度お試しください。")?
+}
+
+#[cfg(test)]
+mod tests {
+    //! 日別と期間の明細を開くときの集計識別子を検証する。
+
+    use super::*;
+
+    /// 以前の要求IDと再集計を開始した直後の旧結果では明細を開けない。
+    #[test]
+    fn rejects_replaced_report_ids() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let (report, scope) = generate_catalog_report_with_details(
+            &dir.path().join("calendar.sqlite3"),
+            &ReportInput {
+                from_date: "2026-01-01".into(),
+                through_date: "2026-01-01".into(),
+                time_zone: "Asia/Tokyo".into(),
+                project_ids: Vec::new(),
+            },
+        )?;
+        let mut session = ReportSession {
+            request_id: 1,
+            result: Some((
+                ReportResult {
+                    id: "1".into(),
+                    report,
+                },
+                scope,
+            )),
+        };
+        assert!(current_details_scope(&session, "1").is_some());
+        assert!(current_details_scope(&session, "0").is_none());
+        session.request_id = 2;
+        assert!(current_details_scope(&session, "1").is_none());
+        assert!(current_details_scope(&session, "2").is_none());
+        Ok(())
+    }
 }

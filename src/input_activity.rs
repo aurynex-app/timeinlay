@@ -82,6 +82,12 @@ impl InputGate {
 
     /// 確認した時刻と入力を比較し、空白の補完や古い操作による開始を防ぐ。
     pub fn confirm(&mut self, sample: InputSample) -> InputDecision {
+        self.confirm_with_activity(sample, false)
+    }
+
+    /// 同じ前面で処理の継続を確認できる間だけ無操作による終了を保留する。
+    /// 処理中でも新規開始や中断後の再開には実際の入力を必要とする。
+    pub fn confirm_with_activity(&mut self, sample: InputSample, ongoing: bool) -> InputDecision {
         let Some(sampled_at_utc_ms) = sample
             .age_ms
             .checked_sub(sample.sampled_age_ms)
@@ -97,10 +103,11 @@ impl InputGate {
                 idle: false,
             };
         };
-        let idle = sample.sampled_age_ms >= self.idle_threshold_ms;
+        let idle = !ongoing && sample.sampled_age_ms >= self.idle_threshold_ms;
         let threshold_at_utc_ms = sample
             .age_ms
             .checked_sub(self.idle_threshold_ms)
+            .filter(|_| !ongoing)
             .and_then(|excess_ms| sample.at_utc_ms.checked_sub(i64::from(excess_ms)));
         let checkpoint_limit_utc_ms = if idle { None } else { threshold_at_utc_ms };
         let current = PreviousSample {

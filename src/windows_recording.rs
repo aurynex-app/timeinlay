@@ -12,7 +12,7 @@ use timeinlay_prototype::target_rules::RuleObservation;
 use timeinlay_prototype::tracking::{MAX_OBSERVATION_GAP_MS, Observation, Tracker};
 use timeinlay_prototype::windows_lifecycle::{LifecycleMonitor, LifecycleSnapshot};
 
-use crate::windows_foreground::ForegroundGate;
+use crate::windows_foreground::{ForegroundGate, VscodeSurface};
 use crate::windows_paths::{self, TrialPaths};
 use crate::{read_message, utc_millis};
 
@@ -27,6 +27,7 @@ const LIFECYCLE_ERROR: &str = "Windows のロック・スリープ状態を確�
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Response {
     File { sequence: u64, path: PathBuf },
+    Workspace { sequence: u64, path: PathBuf },
     Outside { sequence: u64 },
     Unavailable { sequence: u64 },
     EditorChanged {},
@@ -119,15 +120,44 @@ struct WindowContext {
     window_id: usize,
     os_generation: u64,
     focus_generation: u64,
+    codex: bool,
 }
 
 /// OS 側で照合できた前面と、対応する最後の入力時刻を保持する。
 #[derive(Clone, Copy)]
 struct EligibleSample {
     context: WindowContext,
+    prompt: bool,
+    generating: bool,
+    same_codex_frame: bool,
     input_tick: u32,
     input_age_ms: u32,
     input_sampled_at: Instant,
+}
+
+impl EligibleSample {
+    /// 連続した照会の間だけ、同じチャット内の一度の入力先移動を許す。
+    /// 照会中のフォーカス変更や、別の画面を経由した復帰は別途棄却する。
+    fn continues(self, previous: WindowContext) -> bool {
+        if !self.context.codex {
+            return self.context == previous;
+        }
+        self.same_codex_frame
+            && previous.codex
+            && self.context.window_id == previous.window_id
+            && self.context.os_generation == previous.os_generation
+            && matches!(
+                self.context
+                    .focus_generation
+                    .checked_sub(previous.focus_generation),
+                Some(0 | 1)
+            )
+    }
+
+    /// 一つの照会を挟む二つの観測では、入力先の変更を一度も許さない。
+    fn confirms(self, before: Self) -> bool {
+        self.context == before.context && (!before.context.codex || self.same_codex_frame)
+    }
 }
 
 /// 前面を確認できた時点の入力、または同じエディターでマーカーだけを確認できなかった結果。
@@ -138,12 +168,71 @@ enum VscodeForeground {
 }
 
 impl VscodeForeground {
+    /// 入力先の種類を識別できたときだけ、対応する照会を選ぶ。
+    fn is_codex(self) -> bool {
+        match self {
+            Self::Confirmed(sample) => sample.context.codex,
+            Self::UnconfirmedMarker(context) => context.codex,
+        }
+    }
+
     /// マーカーまで照合できた場合に限り、計測に使える観測を返す。
     fn confirmed_sample(self) -> Option<EligibleSample> {
         match self {
             Self::Confirmed(sample) => Some(sample),
             Self::UnconfirmedMarker(_) => None,
         }
+    }
+}
+
+/// 拡張に伝える状態。計測中の表示はこの接続の保存を確認できた場合だけに限る。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodexStatus {
+    Inactive,
+    Unconfirmed,
+    Ready,
+    Recording,
+    Generating,
+}
+
+impl CodexStatus {
+    /// 前後の入力先、対象の照合結果と保存状態から、今のチャットの状態を判定する。
+    fn confirmed(
+        before: Option<EligibleSample>,
+        after: Option<EligibleSample>,
+        health: CatalogRecorderHealth,
+        active: bool,
+    ) -> Self {
+        let Some((before, after)) = before
+            .zip(after)
+            .filter(|(before, after)| before.context.codex && after.confirms(*before))
+        else {
+            return Self::Unconfirmed;
+        };
+        match health {
+            CatalogRecorderHealth::Outside => Self::Inactive,
+            CatalogRecorderHealth::Idle => Self::Ready,
+            CatalogRecorderHealth::Healthy if !active => Self::Ready,
+            CatalogRecorderHealth::Healthy if before.generating && after.generating => {
+                Self::Generating
+            }
+            CatalogRecorderHealth::Healthy => Self::Recording,
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    /// 入力文字、パス、ウィンドウ名を含めず、固定の状態名だけを拡張に送る。
+    fn send(self, output: &mut impl Write) -> Result<(), RecordingFailure> {
+        let state = match self {
+            Self::Inactive => "inactive",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Ready => "ready",
+            Self::Recording => "recording",
+            Self::Generating => "generating",
+        };
+        writeln!(output, r#"{{"kind":"codex_status","state":"{state}"}}"#)
+            .and_then(|()| output.flush())
+            .map_err(|_| RecordingFailure::Connection("VS Code に計測状態を通知できませんでした。"))
     }
 }
 
@@ -254,23 +343,34 @@ impl CatalogSession {
         observation: Observation,
     ) -> rusqlite::Result<Option<CatalogRecorderHealth>> {
         let Some(before) =
-            before.filter(|before| after.is_some_and(|after| before.context == after.context))
+            before.filter(|before| after.is_some_and(|after| after.confirms(*before)))
         else {
             self.invalidate(tracker)?;
             return Ok(None);
         };
         let rule_observation = match &observation {
-            Observation::File(path) => RuleObservation::VscodeFile(path),
+            Observation::File(path) if !before.context.codex => RuleObservation::VscodeFile(path),
+            Observation::Workspace(path) if before.context.codex => {
+                RuleObservation::VscodeWorkspace(path)
+            }
             Observation::Outside => RuleObservation::Outside,
             _ => {
                 self.invalidate(tracker)?;
                 return Ok(None);
             }
         };
-        if self.window != Some(before.context) {
+        if !self
+            .window
+            .is_some_and(|previous| before.continues(previous))
+        {
             self.invalidate(tracker)?;
-            self.window = Some(before.context);
         }
+        // 送信前に同じ指示欄を照合し続けた場合だけ、操作時刻を開始候補にする。
+        let prompt = self.window == Some(before.context)
+            && before.context.codex
+            && before.prompt
+            && after.is_some_and(|sample| sample.prompt);
+        self.window = Some(before.context);
         // 直前の対象確認より前の操作を開始に使わず、入力取得後の経過だけを加える。
         let Some(age_ms) =
             input_age_at_confirmation(before.input_age_ms, before.input_sampled_at, confirmed_at)
@@ -278,15 +378,31 @@ impl CatalogSession {
             self.invalidate(tracker)?;
             return Ok(None);
         };
-        let input = self.input.confirm(InputSample {
-            at_utc_ms,
-            tick: before.input_tick,
-            age_ms,
-            sampled_age_ms: before.input_age_ms,
-        });
-        tracker
-            .observe_catalog_sample(at_utc_ms, rule_observation, input)
-            .map(Some)
+        // 生成の開始・終了をまたぐ照会では無操作時間を通常どおり判定する。
+        let generating = before.context.codex
+            && before.generating
+            && after.is_some_and(|sample| sample.generating);
+        let input = self.input.confirm_with_activity(
+            InputSample {
+                at_utc_ms,
+                tick: before.input_tick,
+                age_ms,
+                sampled_age_ms: before.input_age_ms,
+            },
+            generating,
+        );
+        if prompt
+            && input.fresh
+            && let Some(input_at) = at_utc_ms.checked_sub(i64::from(age_ms))
+        {
+            tracker
+                .observe_catalog_input(at_utc_ms, rule_observation, input, input_at)
+                .map(Some)
+        } else {
+            tracker
+                .observe_catalog_sample(at_utc_ms, rule_observation, input)
+                .map(Some)
+        }
     }
 
     /// 空白を補完せずに区間を閉じ、復帰後は入力と作業対象を取り直す。
@@ -312,6 +428,7 @@ enum Recording<'a> {
     Catalog {
         session: CatalogSession,
         publisher: CatalogStatusPublisher,
+        notify_codex: bool,
     },
 }
 
@@ -362,7 +479,10 @@ impl Recording<'_> {
 
     /// 保存成功後の状態を反映し、次の照会では新しい前面・操作の確認から始める。
     fn publish_recovered(&mut self, health: CatalogRecorderHealth) {
-        if let Self::Catalog { session, publisher } = self {
+        if let Self::Catalog {
+            session, publisher, ..
+        } = self
+        {
             session.reset_confirmation();
             publisher.publish_recovered(health);
         }
@@ -410,7 +530,7 @@ fn confirmed_connection_health(
 ) -> Option<CatalogRecorderHealth> {
     let foreground_confirmed = before
         .zip(after)
-        .is_some_and(|(before, after)| before.context == after.context);
+        .is_some_and(|(before, after)| after.confirms(before));
     foreground_confirmed.then_some(if matches!(observation, Observation::Unavailable) {
         CatalogRecorderHealth::ConnectionError
     } else {
@@ -456,7 +576,17 @@ pub(crate) fn record_catalog(
     publisher: CatalogStatusPublisher,
 ) -> Result<(), &'static str> {
     let session = CatalogSession::with_idle_threshold_seconds(idle_threshold_seconds)?;
-    record_observations(tracker, gate, Recording::Catalog { session, publisher })
+    let notify_codex = std::env::var_os("TIMEINLAY_VSCODE_CODEX_STATUS").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    record_observations(
+        tracker,
+        gate,
+        Recording::Catalog {
+            session,
+            publisher,
+            notify_codex,
+        },
+    )
 }
 
 /// 試作と案件計測で、照会番号、時間切れ、状態通知の処理を共有する。
@@ -540,6 +670,7 @@ fn observe_once(
     sequence: u64,
 ) -> Result<Option<RecordingEnd>, RecordingFailure> {
     let started = Instant::now();
+    let initial_focus = gate.foreground_focus_generation();
     if app_shutdown_requested(tracker)? {
         return Ok(Some(RecordingEnd::AppShutdown));
     }
@@ -549,7 +680,14 @@ fn observe_once(
         recording.invalidate(tracker)?;
         recording.publish_observation(lifecycle, None, false);
     }
-    writeln!(output, r#"{{"kind":"sample","sequence":{sequence}}}"#)
+    let codex = before.is_some_and(VscodeForeground::is_codex);
+    let mut status = if codex {
+        CodexStatus::Unconfirmed
+    } else {
+        CodexStatus::Inactive
+    };
+    let kind = if codex { "codex_workspace" } else { "sample" };
+    writeln!(output, r#"{{"kind":"{kind}","sequence":{sequence}}}"#)
         .and_then(|()| output.flush())
         .map_err(|_| RecordingFailure::Connection("VS Codeに対象を照会できませんでした。"))?;
 
@@ -557,7 +695,10 @@ fn observe_once(
         .map_err(RecordingFailure::Connection)?
     {
         Reply::Confirmed(observation) => {
-            let window_focused = matches!(&observation, Observation::File(_));
+            let window_focused = matches!(
+                &observation,
+                Observation::File(_) | Observation::Workspace(_)
+            );
             let observation = if before_sample.is_some() {
                 recording.confirm_path(observation)
             } else {
@@ -600,6 +741,14 @@ fn observe_once(
                     }
                 });
                 recording.publish_observation(lifecycle, Some(health), connection.is_some());
+                if codex {
+                    status = CodexStatus::confirmed(
+                        before_sample,
+                        after_sample,
+                        health,
+                        tracker.has_active_catalog_interval(),
+                    );
+                }
             } else {
                 recording.invalidate(tracker)?;
                 recording.publish_observation(
@@ -625,11 +774,19 @@ fn observe_once(
         Reply::ConnectionLost => return Ok(Some(RecordingEnd::ConnectionLost)),
     }
 
-    match wait_for_reply(
-        events,
-        None,
-        SAMPLE_INTERVAL.saturating_sub(started.elapsed()),
-    )
+    if matches!(
+        recording,
+        Recording::Catalog {
+            notify_codex: true,
+            ..
+        }
+    ) {
+        status.send(output)?;
+    }
+
+    match wait_for_next_sample(events, started, initial_focus, || {
+        gate.foreground_focus_generation()
+    })
     .map_err(RecordingFailure::Connection)?
     {
         Reply::Stop => return Ok(Some(RecordingEnd::Stop)),
@@ -641,6 +798,29 @@ fn observe_once(
         _ => {}
     }
     Ok(None)
+}
+
+/// チャット欄に移動したら通常の照会周期を待たずに対象を確認し、短い指示の入力に備える。
+/// フォーカス変更自体は操作として渡さず、終了・切替通知も通常どおり優先する。
+fn wait_for_next_sample(
+    events: &Receiver<Incoming>,
+    started: Instant,
+    initial_focus: Option<u64>,
+    current_focus: impl Fn() -> Option<u64>,
+) -> Result<Reply, &'static str> {
+    const FOCUS_CHECK: Duration = Duration::from_millis(50);
+    loop {
+        let remaining = SAMPLE_INTERVAL.saturating_sub(started.elapsed());
+        let wait = if initial_focus.is_some() {
+            remaining.min(FOCUS_CHECK)
+        } else {
+            remaining
+        };
+        match wait_for_reply(events, None, wait)? {
+            Reply::TimedOut if wait < remaining && current_focus() == initial_focus => {}
+            reply => return Ok(reply),
+        }
+    }
 }
 
 /// 照会を止めたまま保存だけを再試行し、復旧直後に終了要求とOS状態を確認する。
@@ -781,21 +961,44 @@ fn eligible_foreground(
     if before != after {
         return Ok(None);
     }
-    let context = |window_id, focus_generation| WindowContext {
+    let context = |window_id, focus_generation, codex| WindowContext {
         window_id,
         os_generation: after.generation,
         focus_generation,
+        codex,
     };
     Ok(if let Some(foreground) = foreground {
         Some(VscodeForeground::Confirmed(EligibleSample {
-            context: context(foreground.window_id, foreground.focus_generation),
+            context: context(
+                foreground.window_id,
+                foreground.focus_generation,
+                matches!(foreground.surface, VscodeSurface::Codex { .. }),
+            ),
+            prompt: matches!(
+                foreground.surface,
+                VscodeSurface::Codex { prompt: true, .. }
+            ),
+            generating: matches!(
+                foreground.surface,
+                VscodeSurface::Codex {
+                    generating: true,
+                    ..
+                }
+            ),
+            same_codex_frame: matches!(
+                foreground.surface,
+                VscodeSurface::Codex {
+                    same_frame: true,
+                    ..
+                }
+            ),
             input_tick: foreground.input_tick,
             input_age_ms: foreground.input_age_ms,
             input_sampled_at: foreground.input_sampled_at,
         }))
     } else {
-        unconfirmed.map(|(window_id, focus_generation)| {
-            VscodeForeground::UnconfirmedMarker(context(window_id, focus_generation))
+        unconfirmed.map(|(window_id, focus_generation, codex)| {
+            VscodeForeground::UnconfirmedMarker(context(window_id, focus_generation, codex))
         })
     })
 }
@@ -842,9 +1045,12 @@ fn wait_for_reply(
             Response::File { sequence, path } if path.is_absolute() => {
                 (sequence, Observation::File(path))
             }
-            Response::File { sequence, .. } | Response::Unavailable { sequence } => {
-                (sequence, Observation::Unavailable)
+            Response::Workspace { sequence, path } if path.is_absolute() => {
+                (sequence, Observation::Workspace(path))
             }
+            Response::File { sequence, .. }
+            | Response::Workspace { sequence, .. }
+            | Response::Unavailable { sequence } => (sequence, Observation::Unavailable),
             Response::Outside { sequence } => (sequence, Observation::Outside),
         };
         if expected == Some(sequence) {
@@ -917,7 +1123,11 @@ mod tests {
                 window_id,
                 os_generation,
                 focus_generation: 0,
+                codex: false,
             },
+            prompt: false,
+            generating: false,
+            same_codex_frame: false,
             input_tick,
             input_age_ms: 0,
             input_sampled_at: Instant::now(),
@@ -926,6 +1136,16 @@ mod tests {
 
     /// 試験用DBに架空のファイルと、それを計測できる案件を登録する。
     fn register_trial_file(db: &Path, path: &str) -> Result<i64, CatalogError> {
+        register_trial_target(
+            db,
+            RuleTarget::VscodeFile {
+                path: path.to_owned(),
+            },
+        )
+    }
+
+    /// 架空のプロジェクトに指定された計測対象を一つ登録する。
+    fn register_trial_target(db: &Path, target: RuleTarget) -> Result<i64, CatalogError> {
         let mut catalog = ProjectCatalog::open(db)?;
         let project = catalog.save_project(ProjectInput {
             id: None,
@@ -936,11 +1156,311 @@ mod tests {
         catalog.save_rule(RuleInput {
             id: None,
             project_id: project.id,
-            target: RuleTarget::VscodeFile {
-                path: path.to_owned(),
-            },
+            target,
         })?;
         Ok(project.id)
+    }
+
+    /// 送信や生成がなくても、照合後の指示入力から最終操作の5秒後まで同じ区間に記録する。
+    #[test]
+    fn unsent_codex_prompt_records_input_and_stops_when_idle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("catalog.sqlite3");
+        let path = r"C:\TimeInlay-fake";
+        let project = register_trial_target(&db, RuleTarget::VscodeFolder { path: path.into() })?;
+        let mut tracker = Tracker::new_catalog(CatalogRecording::open(&db)?);
+        let mut session = CatalogSession::default();
+        for at in (1_000..=15_000u32).step_by(500) {
+            let tick = match at {
+                1_000 => 950, // 初回の確認より前の操作は開始に使わない。
+                1_500..=4_000 => 1_120,
+                4_500..=7_000 => 4_170,
+                _ => 7_240,
+            };
+            let mut observed = sample(1, 0, tick);
+            observed.context.codex = true;
+            observed.same_codex_frame = true;
+            observed.prompt = true;
+            observed.input_age_ms = at - tick;
+            let health = session.confirm(
+                &mut tracker,
+                i64::from(at),
+                observed.input_sampled_at,
+                Some(observed),
+                Some(observed),
+                Observation::Workspace(path.into()),
+            )?;
+            if at < 12_500 {
+                assert_eq!(health, Some(CatalogRecorderHealth::Healthy));
+                assert_eq!(tracker.has_active_catalog_interval(), at >= 1_500);
+                assert!(CatalogRecording::list(&db)?.is_empty());
+            } else {
+                assert_eq!(health, Some(CatalogRecorderHealth::Idle));
+                assert!(!tracker.has_active_catalog_interval());
+            }
+        }
+        let entries = CatalogRecording::list(&db)?;
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.target.project_id, Some(project));
+        assert_eq!(entry.target.key.as_deref(), Some(path));
+        assert_eq!(
+            (entry.started_at_utc_ms, entry.ended_at_utc_ms),
+            (1_120, 12_240)
+        );
+        Ok(())
+    }
+
+    /// 実際の区間を保持するときだけ計測中を通知し、入力・フォルダーの情報を含めない。
+    #[test]
+    fn codex_feedback_needs_a_confirmed_and_saved_interval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use CatalogRecorderHealth as Health;
+        let mut prompt = sample(1, 0, 100);
+        prompt.context.codex = true;
+        prompt.same_codex_frame = true;
+        prompt.prompt = true;
+        let mut busy = prompt;
+        busy.generating = true;
+        let mut other = busy;
+        other.context.os_generation += 1;
+        for (before, after, health, active, expected) in [
+            (prompt, Some(prompt), Health::Healthy, true, "recording"),
+            (prompt, Some(prompt), Health::Healthy, false, "ready"),
+            (prompt, Some(prompt), Health::Outside, false, "inactive"),
+            (prompt, Some(prompt), Health::Idle, false, "ready"),
+            (busy, Some(busy), Health::Healthy, true, "generating"),
+            (busy, Some(busy), Health::Healthy, false, "ready"),
+            (busy, Some(prompt), Health::Healthy, true, "recording"),
+            (busy, None, Health::Healthy, true, "unconfirmed"),
+            (busy, Some(other), Health::Healthy, true, "unconfirmed"),
+            (
+                busy,
+                Some(busy),
+                Health::ConnectionError,
+                false,
+                "unconfirmed",
+            ),
+            (busy, Some(busy), Health::StorageError, true, "unconfirmed"),
+        ] {
+            let mut out = Vec::new();
+            CodexStatus::confirmed(Some(before), after, health, active)
+                .send(&mut out)
+                .map_err(RecordingFailure::message)?;
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&out)?,
+                serde_json::json!({"kind": "codex_status", "state": expected})
+            );
+        }
+        Ok(())
+    }
+
+    /// 入力欄への移動で待機を打ち切り、移動がない場合は中断や終了の通知を取りこぼさない。
+    #[test]
+    fn focus_change_requests_a_new_sample_without_starting_an_interval() -> Result<(), &'static str>
+    {
+        let (sender, receiver) = mpsc::channel();
+        let checked = std::cell::Cell::new(false);
+        assert!(matches!(
+            wait_for_next_sample(&receiver, Instant::now(), Some(7), || {
+                checked.set(true);
+                Some(8)
+            })?,
+            Reply::TimedOut
+        ));
+        assert!(checked.get());
+        sender
+            .send(Incoming::LifecycleChanged)
+            .map_err(|_| "試験通知を送れません。")?;
+        assert!(matches!(
+            wait_for_next_sample(&receiver, Instant::now(), Some(7), || Some(8))?,
+            Reply::Interrupted
+        ));
+        sender
+            .send(Incoming::Editor(Ok(Some(Response::Stop))))
+            .map_err(|_| "終了通知を送れません。")?;
+        assert!(matches!(
+            wait_for_next_sample(&receiver, Instant::now(), None, || None)?,
+            Reply::Stop
+        ));
+        Ok(())
+    }
+
+    /// 指示を一度だけ貼り付けた後に別画面へ移っても、最後に確認した時刻までを残す。
+    #[test]
+    fn brief_prompt_uses_only_input_after_the_last_confirmation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("catalog.sqlite3");
+        let path = r"C:\TimeInlay-fake";
+        register_trial_target(&db, RuleTarget::VscodeFolder { path: path.into() })?;
+        let mut tracker = Tracker::new_catalog(CatalogRecording::open(&db)?);
+        let mut session = CatalogSession::default();
+        for (at, tick, generation) in [
+            (1_000u32, 500, 0),
+            (1_500, 1_050, 0),
+            (2_000, 1_050, 0),
+            (2_250, 1_050, 0),
+            (2_750, 2_600, 1),
+            (3_250, 2_600, 1),
+        ] {
+            let mut observed = sample(1, generation, tick);
+            observed.context.codex = true;
+            observed.same_codex_frame = true;
+            observed.prompt = true;
+            observed.input_age_ms = at - tick;
+            session.confirm(
+                &mut tracker,
+                i64::from(at),
+                observed.input_sampled_at,
+                Some(observed),
+                Some(observed),
+                Observation::Workspace(path.into()),
+            )?;
+        }
+        session.invalidate(&mut tracker)?;
+        let entries = CatalogRecording::list(&db)?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (entries[0].started_at_utc_ms, entries[0].ended_at_utc_ms),
+            (1_050, 2_250)
+        );
+        Ok(())
+    }
+
+    /// 入力後に生成が始まれば5秒を超えても継続し、終了後の放置や復帰前の操作は計上しない。
+    #[test]
+    fn codex_wait_only_extends_an_active_confirmed_workspace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("catalog.sqlite3");
+        let path = r"C:\TimeInlay-fake";
+        let project = register_trial_target(&db, RuleTarget::VscodeFolder { path: path.into() })?;
+        let mut tracker = Tracker::new_catalog(CatalogRecording::open(&db)?);
+        let mut session = CatalogSession::default();
+        for at in (1_000..=18_000u32).step_by(500) {
+            let tick = match at {
+                ..=1_500 => 500,
+                2_000..=10_500 => 2_000,
+                11_000..=13_500 => 11_000,
+                _ => 14_000,
+            };
+            let mut before = sample(1, u64::from(at >= 11_000), tick);
+            before.context.codex = true;
+            // 送信後、同じチャットの入力欄から文書にフォーカスが移る。
+            before.context.focus_generation = u64::from(at >= 2_500);
+            before.same_codex_frame = at > 1_000;
+            before.prompt = at <= 2_000;
+            before.input_age_ms = at - tick;
+            before.generating = !matches!(at, 2_000 | 10_500);
+            let mut after = before;
+            after.same_codex_frame = true;
+            if at == 10_000 {
+                // 照会の片側だけで生成を確認しても無操作の例外にしない。
+                after.generating = false;
+            }
+            if at == 15_500 {
+                // 同じウィンドウで編集領域に移動した場合も区間を切る。
+                after.context.codex = false;
+            }
+            let health = session.confirm(
+                &mut tracker,
+                i64::from(at),
+                before.input_sampled_at,
+                Some(before),
+                Some(after),
+                Observation::Workspace(path.into()),
+            )?;
+            if at == 10_000 {
+                assert_eq!(health, Some(CatalogRecorderHealth::Idle));
+            }
+            if at == 15_500 {
+                assert_eq!(health, None);
+            }
+        }
+        session.invalidate(&mut tracker)?;
+        let entries = CatalogRecording::list(&db)?;
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.target.project_id == Some(project)
+                    && entry.target.key.as_deref() == Some(path))
+        );
+        let mut intervals = entries
+            .iter()
+            .map(|entry| (entry.started_at_utc_ms, entry.ended_at_utc_ms))
+            .collect::<Vec<_>>();
+        intervals.sort_unstable();
+        assert_eq!(intervals, [(2_000, 9_500), (14_000, 15_000)]);
+        Ok(())
+    }
+
+    /// 連続照会の間でも、別のフレーム、複数回の移動、OS世代の変更を許さない。
+    #[test]
+    fn only_one_move_within_the_same_chat_can_retain_input() {
+        let mut current = sample(1, 2, 100);
+        current.context.codex = true;
+        let previous = current.context;
+        let before = current;
+        assert!(!current.confirms(before));
+        current.context.focus_generation += 1;
+        assert!(!current.continues(previous));
+        current.same_codex_frame = true;
+        assert!(current.continues(previous));
+        assert!(!current.confirms(before));
+        for invalid in [
+            WindowContext {
+                window_id: 2,
+                ..previous
+            },
+            WindowContext {
+                os_generation: 3,
+                ..previous
+            },
+            WindowContext {
+                codex: false,
+                ..previous
+            },
+        ] {
+            assert!(!current.continues(invalid));
+        }
+        current.context.focus_generation += 1;
+        assert!(!current.continues(previous));
+    }
+
+    /// 背面のファイルや、編集領域で受け取った作業フォルダーには計上しない。
+    #[test]
+    fn catalog_rejects_replies_for_another_surface() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("catalog.sqlite3");
+        let path = r"C:\TimeInlay-fake";
+        register_trial_target(&db, RuleTarget::VscodeFolder { path: path.into() })?;
+        let mut tracker = Tracker::new_catalog(CatalogRecording::open(&db)?);
+        let mut session = CatalogSession::default();
+        for codex in [false, true] {
+            let mut observed = sample(1, 0, 1_000);
+            observed.context.codex = codex;
+            observed.same_codex_frame = codex;
+            let reply = if codex {
+                Observation::File(Path::new(path).join("README.md"))
+            } else {
+                Observation::Workspace(path.into())
+            };
+            assert_eq!(
+                session.confirm(
+                    &mut tracker,
+                    1_000,
+                    observed.input_sampled_at,
+                    Some(observed),
+                    Some(observed),
+                    reply
+                )?,
+                None
+            );
+        }
+        assert!(CatalogRecording::list(&db)?.is_empty());
+        Ok(())
     }
 
     /// 直前の照会中に発生した入力を採用せず、確認後の入力から案件区間を開始する。
@@ -1128,6 +1648,7 @@ mod tests {
         let mut recording = Recording::Catalog {
             session: CatalogSession::default(),
             publisher,
+            notify_codex: false,
         };
         tracker.observe_catalog(1_000, RuleObservation::VscodeFile(path), false)?;
         tracker.observe_catalog(1_500, RuleObservation::VscodeFile(path), true)?;

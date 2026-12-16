@@ -20,6 +20,7 @@ type Command =
   | "assign_unassigned_recordings"
   | "get_report_options"
   | "get_report"
+  | "get_report_day"
   | "get_report_details"
   | "save_csv"
   | "get_application_settings"

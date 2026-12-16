@@ -200,6 +200,7 @@ button:hover:not(:disabled) {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+.daily-list:focus-visible,
 .history-record:focus-visible {
   outline: 3px solid #298c7c;
   outline-offset: 3px;
@@ -265,10 +266,8 @@ thead {
   overflow-wrap: anywhere;
 }
 
-.breakdown {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
+.daily-calendar,
+.report-project-totals {
   margin-top: 1rem;
 }
 
@@ -928,9 +927,283 @@ dialog .form-actions {
   overflow-wrap: anywhere;
 }
 
+.daily-header,
+.daily-navigation,
+.daily-legend,
+.daily-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.daily-header,
+.daily-summary {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.daily-navigation button {
+  display: grid;
+  place-items: center;
+  width: 2.15rem;
+  height: 2.15rem;
+  padding: 0;
+}
+
+.daily-navigation svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.daily-navigation button:disabled {
+  color: #97a6a2;
+  background: #f6f8f7;
+}
+
+#daily-month {
+  min-height: 2.15rem;
+  padding: 0.25rem 0.4rem;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  font: inherit;
+  font-weight: 650;
+  color: inherit;
+  cursor: pointer;
+}
+
+#daily-month:disabled {
+  appearance: none;
+  opacity: 1;
+  text-align: center;
+  border-color: transparent;
+  cursor: default;
+}
+
+.daily-legend {
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0.75rem 0 0.5rem;
+}
+
+.daily-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+}
+
+.daily-legend span::before {
+  content: "";
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 0.2rem;
+  border: 1px solid var(--border);
+  background: #f1f4f3;
+}
+
+#daily-count {
+  color: var(--teal);
+  font-weight: 650;
+}
+
+#daily-count::before {
+  background: #d7efe7;
+  border-color: #90c7b7;
+}
+
+#daily-outside::before {
+  background: white;
+  border-style: dashed;
+}
+
+.daily-grid {
+  width: calc(100% + 0.75rem);
+  margin: 0 -0.375rem;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0.375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.daily-grid th,
+.daily-grid td {
+  padding: 0;
+  text-align: center;
+}
+
+.daily-grid th:first-child {
+  color: #a04d49;
+}
+
+.daily-grid th:last-child {
+  color: #416599;
+}
+
+.daily-grid button {
+  display: grid;
+  align-content: center;
+  gap: 0.18rem;
+  width: 100%;
+  min-height: 4rem;
+  padding: 0.35rem 0;
+  line-height: 1.4;
+  font-size: 0.9rem;
+}
+
+.daily-grid button span:last-child {
+  font-size: clamp(0.625rem, 2.65vw, 0.875rem);
+}
+
+.daily-grid button.has-activity {
+  color: #104e44;
+  background: #ddf2eb;
+  border-color: #aed8cc;
+  font-weight: 700;
+}
+
+.daily-grid .has-activity:hover:not(:disabled),
+.daily-grid .has-activity:focus-visible {
+  background: var(--teal);
+  color: white;
+  border-color: var(--teal);
+}
+
+.daily-grid button.daily-off {
+  color: #657570;
+  background: #f2f5f4;
+  font-weight: 400;
+}
+
+.daily-grid .daily-excluded {
+  color: #85948f;
+  font-size: 0.875rem;
+  font-weight: 400;
+  border: 1px dashed #e3eae8;
+  border-radius: 0.45rem;
+}
+
+#daily-hint {
+  margin-top: 0.5rem;
+}
+
+#daily-dialog {
+  width: min(34rem, calc(100vw - 2rem));
+  font-variant-numeric: tabular-nums;
+}
+
+#daily-dialog-title {
+  font-size: 1.15rem;
+}
+
+#daily-dialog-close,
+#daily-more,
+#daily-retry {
+  font-size: 0.875rem;
+  padding: 0.35rem 0.75rem;
+}
+
+.daily-summary {
+  margin-top: 1rem;
+  align-items: end;
+}
+
+#daily-zone {
+  overflow-wrap: anywhere;
+}
+
+#daily-total {
+  font-size: 1.9rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--teal);
+}
+
+#daily-timeline {
+  margin-top: 1rem;
+}
+
+#daily-blocks {
+  display: block;
+  width: 100%;
+  height: 1.1rem;
+  border-radius: 0.3rem;
+  background: repeating-linear-gradient(to right, #e6eeeb 0 calc(100% / 24 - 1px), #cfddd9 calc(100% / 24 - 1px) calc(100% / 24));
+}
+
+#daily-blocks rect {
+  fill: #20836f;
+  stroke: #20836f;
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+#daily-timeline div {
+  display: grid;
+  grid-template-columns: 1fr 2fr 2fr 2fr 1fr;
+  margin-top: 0.25rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+#daily-timeline span:first-child {
+  text-align: left;
+}
+
+#daily-timeline span:last-child {
+  text-align: right;
+}
+
+.daily-list {
+  margin: 1rem 0 0.75rem;
+  max-height: 36vh;
+  overflow: auto;
+}
+
+.daily-list table {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.daily-list thead {
+  position: sticky;
+  top: 0;
+  background: #fff;
+}
+
+.daily-list tbody tr {
+  scroll-margin-top: 3rem;
+}
+
+.daily-list tbody tr:focus-visible {
+  outline: 2px solid #298c7c;
+  outline-offset: -2px;
+}
+
+.daily-range {
+  font-weight: 500;
+}
+
+.daily-range span {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.daily-range small {
+  display: block;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+#daily-retry {
+  margin-top: 0.7rem;
+}
+
 @media (max-width: 38rem) {
   .overview,
-  .breakdown,
   .catalog-layout,
   .setup-layout {
     grid-template-columns: 1fr;
@@ -955,9 +1228,44 @@ dialog .form-actions {
   .unassigned-values {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .daily-calendar {
+    padding: 0.875rem 0.5rem;
+  }
+
+  .daily-grid {
+    width: calc(100% + 0.25rem);
+    margin: 0 -0.125rem;
+    border-spacing: 0.125rem 0.25rem;
+  }
+
+  .daily-grid button {
+    min-height: 3.5rem;
+    font-size: 0.8125rem;
+    letter-spacing: -0.025em;
+  }
+
+  .daily-calendar .daily-header,
+  .daily-legend,
+  #daily-hint {
+    padding: 0 0.35rem;
+  }
 }
 
 @media (max-width: 27rem) {
+  .daily-calendar .daily-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .daily-navigation {
+    justify-content: space-between;
+  }
+
+  .daily-list table {
+    font-size: 0.8125rem;
+  }
+
   .project-options,
   .target-row,
   .recording-period,

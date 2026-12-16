@@ -8,6 +8,7 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "get_report_options",
             "get_report",
+            "get_report_day",
             "get_report_details",
             "save_csv",
             "get_application_settings",

@@ -47,6 +47,25 @@ pub struct DayTotal {
     pub actual_time: String,
 }
 
+/// 選択した一日の重複を除いた実作業時間と、実際に作業した時間帯。
+#[derive(Debug, Serialize)]
+pub struct ReportDay {
+    pub date: String,
+    pub time_zone: &'static str,
+    pub actual_time: String,
+    pub intervals: Vec<WorkPeriod>,
+}
+
+/// 表示用の現地時刻と、時刻が巻き戻る日でも開始・終了を区別できるUTCオフセット。
+#[derive(Debug, Serialize)]
+pub struct WorkPeriod {
+    pub start: String,
+    pub end: String,
+    pub duration: String,
+    pub start_offset: String,
+    pub end_offset: String,
+}
+
 /// 開始を含み終了を含まない、UTCのUnixミリ秒の区間。
 #[derive(Clone, Copy, Serialize)]
 struct Interval {
@@ -66,9 +85,34 @@ impl Interval {
     fn duration_ms(self) -> i64 {
         self.end - self.start
     }
+
+    /// 半開区間の終端には直前の時差を使い、翌日の午前0時は当日の24時とする。
+    fn display(self, timezone: Tz) -> Result<WorkPeriod, &'static str> {
+        let start = DateTime::<Utc>::from_timestamp_millis(self.start)
+            .ok_or(DAY_BOUNDARY_ERROR)?
+            .with_timezone(&timezone);
+        let last = DateTime::<Utc>::from_timestamp_millis(self.end - 1)
+            .ok_or(DAY_BOUNDARY_ERROR)?
+            .with_timezone(&timezone);
+        let end = last
+            .naive_local()
+            .checked_add_signed(chrono::Duration::milliseconds(1))
+            .ok_or(DAY_BOUNDARY_ERROR)?;
+        Ok(WorkPeriod {
+            start: start.format("%H:%M:%S").to_string(),
+            end: if end.date() > last.date_naive() {
+                "24:00:00".to_owned()
+            } else {
+                end.format("%H:%M:%S").to_string()
+            },
+            duration: format_duration(self.duration_ms() / 1000),
+            start_offset: start.offset().fix().to_string(),
+            end_offset: last.offset().fix().to_string(),
+        })
+    }
 }
 
-/// 指定された暦日をUTCへ写した、時刻順で重複のない半開区間。
+/// 集計対象の暦日や実作業時間をUTCへ写した、時刻順で重複のない半開区間。
 #[derive(Clone)]
 pub(crate) struct ReportRanges(Vec<Interval>);
 
@@ -92,6 +136,29 @@ impl ReportRanges {
             .iter()
             .take_while(move |span| span.start < interval.end)
             .filter_map(move |span| span.intersect(interval))
+    }
+
+    /// 既に重複を除いた実作業区間から指定日の部分だけを抜き出し、時刻順で返す。
+    pub(crate) fn day_details(
+        &self,
+        date: NaiveDate,
+        timezone: Tz,
+    ) -> Result<ReportDay, &'static str> {
+        let day = ReportPeriod::new(date, date.succ_opt().ok_or(DAY_BOUNDARY_ERROR)?, timezone)?;
+        let mut total_ms = 0;
+        let mut intervals = Vec::new();
+        for &range in &day.ranges.0 {
+            for span in self.clip(range) {
+                total_ms += span.duration_ms();
+                intervals.push(span.display(timezone)?);
+            }
+        }
+        Ok(ReportDay {
+            date: date.to_string(),
+            time_zone: timezone.name(),
+            actual_time: format_duration(total_ms / 1000),
+            intervals,
+        })
     }
 }
 
@@ -245,15 +312,15 @@ pub fn summarize(
     timezone: Tz,
 ) -> Result<Report, &'static str> {
     let period = ReportPeriod::new(first_day, end_day_exclusive, timezone)?;
-    summarize_period(entries, projects, &period)
+    summarize_period(entries, projects, &period).map(|(report, _)| report)
 }
 
-/// 保存済み記録の照会に使ったUTCの範囲で、期間・案件別・日別を集計する。
+/// 期間・案件別・日別を集計し、選択日の照会用に同じ実作業区間を返す。
 pub(crate) fn summarize_period(
     entries: &[WorkEntry],
     projects: &[Project],
     period: &ReportPeriod,
-) -> Result<Report, &'static str> {
+) -> Result<(Report, ReportRanges), &'static str> {
     let mut project_indexes = HashMap::new();
     for (index, project) in projects.iter().enumerate() {
         if project_indexes.insert(project.id, index).is_some() {
@@ -285,7 +352,7 @@ pub(crate) fn summarize_period(
     let union = merge_intervals(intervals);
     let total_ms: i64 = union.iter().map(|span| span.duration_ms()).sum();
     let days = daily_totals(&union, period);
-    Ok(Report {
+    let report = Report {
         from_date: period.days[0].to_string(),
         through_date: period.days.last().ok_or(DAY_BOUNDARY_ERROR)?.to_string(),
         time_zone: period.timezone.name().to_owned(),
@@ -300,7 +367,8 @@ pub(crate) fn summarize_period(
         days,
         actual_time: format_duration(total_ms / 1000),
         unassigned_count: 0,
-    })
+    };
+    Ok((report, ReportRanges(union)))
 }
 
 /// 重なり合う区間と隙間なく続く区間をまとめ、時間の和集合を求める。
@@ -444,6 +512,32 @@ mod tests {
         assert_eq!(report.actual_time, "24:59:59");
         assert_eq!(report.days[0].actual_time, "24:59:59");
         assert_eq!(report.projects[0].time, "24:59:59");
+        Ok(())
+    }
+
+    /// 夏時間終了で現地時刻が逆行しても、実際の経過時間と前後のオフセットを表示する。
+    #[test]
+    fn shows_offsets_when_a_work_period_crosses_the_repeated_hour() -> Result<(), &'static str> {
+        let day = date(2026, 11, 1);
+        let zone = chrono_tz::America::New_York;
+        let period = ReportPeriod::new(day, date(2026, 11, 2), zone)?;
+        let (report, actual) = summarize_period(
+            &[entry(1, "2026-11-01T05:45:00Z", "2026-11-01T06:15:00Z")],
+            &[Project {
+                id: 1,
+                name: "A".into(),
+            }],
+            &period,
+        )?;
+        let details = actual.day_details(day, zone)?;
+        assert_eq!(details.actual_time, report.days[0].actual_time);
+        assert_eq!(details.intervals.len(), 1);
+        let interval = &details.intervals[0];
+        assert_eq!(interval.start, "01:45:00");
+        assert_eq!(interval.start_offset, "-04:00");
+        assert_eq!(interval.end, "01:15:00");
+        assert_eq!(interval.end_offset, "-05:00");
+        assert_eq!(interval.duration, "00:30:00");
         Ok(())
     }
 

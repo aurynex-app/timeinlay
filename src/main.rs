@@ -108,7 +108,9 @@ fn run() -> Result<(), &'static str> {
             }
             verify_catalog_file(database)?;
             let idle_threshold_seconds = read_idle_threshold_seconds(database)?;
-            let gate = gate.with_editor_focus(window_key)?;
+            let allow_codex =
+                env::var_os("TIMEINLAY_VSCODE_CODEX").as_deref() == Some(std::ffi::OsStr::new("1"));
+            let gate = gate.with_editor_focus(window_key, allow_codex)?;
             let (storage, status) =
                 CatalogRecording::open_connected_vscode_window(database, window_key)
                     .map_err(|_| "案件計測に接続できませんでした。TimeInlayを起動し、保存先と計測状態を確認してください。")?;

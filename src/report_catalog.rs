@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use chrono_tz::Tz;
@@ -9,11 +10,16 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::projects::{APPLICATION_ID, SCHEMA_VERSION, schema_identity};
-use crate::recordings::{read_only_connection, recording_generation, report_overlap_sql};
-use crate::report::{Project, Report, ReportPeriod, ReportRanges, WorkEntry, summarize_period};
+use crate::recordings::{
+    read_only_connection, read_recording_generation, recording_generation, report_overlap_sql,
+};
+use crate::report::{
+    Project, Report, ReportDay, ReportPeriod, ReportRanges, WorkEntry, summarize_period,
+};
 
 const READ_ERROR: &str = "集計に使用するプロジェクトや記録を読み取れませんでした。";
 const MISSING_PROJECT: &str = "選択したプロジェクトが見つかりません。";
+const INVALID_DAY: &str = "集計期間内の日付を指定してください。";
 
 /// 現地の開始日・終了日をともに含む期間と、集計に加える案件のID。
 #[derive(Clone, Debug, Deserialize)]
@@ -39,6 +45,9 @@ pub struct ReportDetailsScope {
     pub(crate) project_ids: Vec<i64>,
     pub(crate) time_zone: Tz,
     pub(crate) generation: String,
+    first_day: NaiveDate,
+    through_day: NaiveDate,
+    actual: Arc<ReportRanges>,
 }
 
 /// 集計と設定で共通に使うタイムゾーン名を検証する。
@@ -71,39 +80,58 @@ pub fn generate_catalog_report_with_details(
         .ok_or("集計の終了日を正しく指定してください。")?;
     let time_zone = parse_report_time_zone(&input.time_zone)?;
     let period = ReportPeriod::new(first_day, end_day, time_zone)?;
-    let mut scope = ReportDetailsScope {
-        ranges: period.ranges().clone(),
-        project_ids: parse_project_ids(&input.project_ids)?,
-        time_zone,
-        generation: "empty".to_owned(),
-    };
-
-    let Some(mut connection) = read_only_connection(path).map_err(|_| READ_ERROR)? else {
-        return summarize_period(&[], &[], &period).map(|report| (report, scope));
-    };
-    let transaction = connection.transaction().map_err(|_| READ_ERROR)?;
-    let version = catalog_version(&transaction)?;
-    scope.generation = recording_generation(&transaction, version).map_err(|_| READ_ERROR)?;
-    let mut projects_by_id: HashMap<_, _> = read_projects(&transaction)
-        .map_err(|_| READ_ERROR)?
-        .into_iter()
-        .map(|project| (project.id, project))
-        .collect();
-    let projects = scope
-        .project_ids
-        .iter()
-        .map(|id| projects_by_id.remove(id).ok_or(MISSING_PROJECT))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (entries, unassigned_count) = if version == 1 {
-        (Vec::new(), 0)
-    } else {
-        read_period(&transaction, version, &scope.ranges, &scope.project_ids)?
-    };
-    transaction.commit().map_err(|_| READ_ERROR)?;
-
-    let mut report = summarize_period(&entries, &projects, &period)?;
+    let project_ids = parse_project_ids(&input.project_ids)?;
+    let (projects, entries, unassigned_count, generation) =
+        if let Some(mut connection) = read_only_connection(path).map_err(|_| READ_ERROR)? {
+            let transaction = connection.transaction().map_err(|_| READ_ERROR)?;
+            let version = catalog_version(&transaction)?;
+            let generation = recording_generation(&transaction, version).map_err(|_| READ_ERROR)?;
+            let mut projects_by_id: HashMap<_, _> = read_projects(&transaction)
+                .map_err(|_| READ_ERROR)?
+                .into_iter()
+                .map(|project| (project.id, project))
+                .collect();
+            let projects = project_ids
+                .iter()
+                .map(|id| projects_by_id.remove(id).ok_or(MISSING_PROJECT))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (entries, unassigned_count) = if version == 1 {
+                (Vec::new(), 0)
+            } else {
+                read_period(&transaction, version, period.ranges(), &project_ids)?
+            };
+            transaction.commit().map_err(|_| READ_ERROR)?;
+            (projects, entries, unassigned_count, generation)
+        } else {
+            (Vec::new(), Vec::new(), 0, "empty".to_owned())
+        };
+    let (mut report, actual) = summarize_period(&entries, &projects, &period)?;
     report.unassigned_count = unassigned_count;
+    let scope = ReportDetailsScope {
+        ranges: period.ranges().clone(),
+        project_ids,
+        time_zone,
+        generation,
+        first_day,
+        through_day,
+        actual: Arc::new(actual),
+    };
     Ok((report, scope))
+}
+
+/// 指定日の時間帯だけを取り出し、集計後に確定記録が変更されていたら失効を伝える。
+pub fn read_report_day(
+    path: &Path,
+    date: &str,
+    scope: &ReportDetailsScope,
+) -> Result<Option<ReportDay>, &'static str> {
+    let day = parse_date(date, INVALID_DAY)?;
+    if !(scope.first_day..=scope.through_day).contains(&day) {
+        return Err(INVALID_DAY);
+    }
+    let details = scope.actual.day_details(day, scope.time_zone)?;
+    let generation = read_recording_generation(path).map_err(|_| READ_ERROR)?;
+    Ok((generation == scope.generation).then_some(details))
 }
 
 /// 過去の記録を集計できるように、進行状態や自動計測可否に関わらず案件を選択肢として返す。
@@ -279,6 +307,84 @@ mod tests {
         )
     }
 
+    /// 日別の時間帯は日付境界で切り、重複と隣接をまとめて、稼働していない隙間を残す。
+    #[test]
+    fn reports_only_the_selected_days_work_and_invalidates_it_after_edits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("calendar.sqlite3");
+        let mut catalog = ProjectCatalog::open(&path)?;
+        let mut create = |name: &str| {
+            catalog.save_project(ProjectInput {
+                id: None,
+                name: name.into(),
+                status: ProjectStatus::Ongoing,
+                tracking_enabled: true,
+            })
+        };
+        let a = create("A")?;
+        let b = create("B")?;
+        let other = create("選択外")?;
+        let midnight = start_ms() + 86_400_000;
+        let minute = 60_000;
+        for (project, start, end) in [
+            (Some(b.id), 10, 11),
+            (Some(b.id), 1, 3),
+            (Some(a.id), -2, 4),
+            (Some(a.id), 11, 12),
+            (Some(other.id), 4, 10),
+            (None, 4, 10),
+        ] {
+            manual(
+                &path,
+                project,
+                midnight + start * minute,
+                midnight + end * minute,
+            )?;
+        }
+        let (report, scope) = generate_catalog_report_with_details(&path, &input(&[a.id, b.id]))?;
+        assert!(
+            serde_json::to_value(&report)?["days"][0]
+                .get("intervals")
+                .is_none()
+        );
+        let first = read_report_day(&path, "2026-01-16", &scope)?.ok_or("初日が失効しました。")?;
+        assert_eq!(first.actual_time, report.days[0].actual_time);
+        assert_eq!(first.intervals.len(), 1);
+        assert_eq!(first.intervals[0].start, "23:58:00");
+        assert_eq!(first.intervals[0].end, "24:00:00");
+        let last = read_report_day(&path, "2026-01-17", &scope)?.ok_or("翌日が失効しました。")?;
+        assert_eq!(last.actual_time, report.days[1].actual_time);
+        assert_eq!(
+            serde_json::to_value(last)?,
+            serde_json::json!({
+                "date": "2026-01-17",
+                "time_zone": "Asia/Tokyo",
+                "actual_time": "00:06:00",
+                "intervals": [
+                    {"start": "00:00:00", "end": "00:04:00", "duration": "00:04:00",
+                     "start_offset": "+09:00", "end_offset": "+09:00"},
+                    {"start": "00:10:00", "end": "00:12:00", "duration": "00:02:00",
+                     "start_offset": "+09:00", "end_offset": "+09:00"},
+                ],
+            })
+        );
+        for invalid in ["2026-01-15", "2026-01-18", "2026-1-16", "2026-02-29"] {
+            assert_eq!(
+                read_report_day(&path, invalid, &scope).unwrap_err(),
+                INVALID_DAY
+            );
+        }
+        manual(
+            &path,
+            Some(a.id),
+            midnight + 4 * minute,
+            midnight + 6 * minute,
+        )?;
+        assert!(read_report_day(&path, "2026-01-17", &scope)?.is_none());
+        Ok(())
+    }
+
     /// ミリ秒で区切り・加算し、未分類・削除済み・未確定を時間の値に加えない。
     #[test]
     fn summarizes_saved_records_before_converting_display_totals_to_seconds()
@@ -336,7 +442,7 @@ mod tests {
         )?;
         recorder.checkpoint(start + 15_050)?;
 
-        let report = generate_catalog_report(&path, &input(&[b.id, a.id]))?;
+        let (report, scope) = generate_catalog_report_with_details(&path, &input(&[b.id, a.id]))?;
         assert_eq!(report.projects[0].name, "案件B");
         assert_eq!(report.projects[0].time, "00:00:01");
         assert_eq!(report.projects[1].name, "案件A");
@@ -346,6 +452,13 @@ mod tests {
         assert_eq!(report.days[1].actual_time, "00:00:01");
         assert_eq!(report.actual_time, "00:00:03");
         assert_eq!(report.unassigned_count, 2);
+        for total in &report.days {
+            let day =
+                read_report_day(&path, &total.date, &scope)?.ok_or("日別集計が失効しました。")?;
+            assert_eq!(day.actual_time, total.actual_time);
+            assert_eq!(day.intervals.len(), 2);
+            assert_eq!(day.intervals[1].end, "24:00:00");
+        }
         let empty = generate_catalog_report(&path, &input(&[]))?;
         assert!(empty.projects.is_empty());
         assert_eq!(empty.actual_time, "00:00:00");
@@ -410,6 +523,10 @@ mod tests {
         assert_eq!(empty.unassigned_count, 0);
         assert_eq!(empty.days.len(), 1);
         assert_eq!(empty.days[0].actual_time, "00:00:00");
+        let skipped =
+            read_report_day(&path, &selection.from_date, &scope)?.ok_or("日付が失効しました。")?;
+        assert!(skipped.intervals.is_empty());
+        assert_eq!(skipped.actual_time, empty.days[0].actual_time);
         let page = CatalogRecording::report_history(
             &path,
             None,
@@ -513,12 +630,25 @@ mod tests {
         assert_eq!(rows[1].get(5), Some("00:02:30"));
 
         selection.through_date = "2009-11-01".into();
-        let both = generate_catalog_report(&path, &selection)?;
+        let (both, both_scope) = generate_catalog_report_with_details(&path, &selection)?;
         assert_eq!(both.actual_time, "00:04:30");
         assert_eq!(both.projects[0].time, "00:04:45");
         assert_eq!(both.days[0].actual_time, "00:02:30");
         assert_eq!(both.days[1].actual_time, "00:02:00");
         assert_eq!(both.unassigned_count, 2);
+        let october =
+            read_report_day(&path, "2009-10-31", &both_scope)?.ok_or("月末が失効しました。")?;
+        let november =
+            read_report_day(&path, "2009-11-01", &both_scope)?.ok_or("月初が失効しました。")?;
+        assert_eq!(october.actual_time, both.days[0].actual_time);
+        assert_eq!(october.intervals.len(), 3);
+        assert_eq!(october.intervals[0].end, "24:00:00");
+        assert_eq!(october.intervals[1].start, "23:01:00");
+        assert_eq!(november.actual_time, both.days[1].actual_time);
+        assert_eq!(november.intervals.len(), 2);
+        assert_eq!(november.intervals[0].end, "00:01:00");
+        assert_eq!(november.intervals[0].end_offset, "-02:30");
+        assert_eq!(november.intervals[1].start_offset, "-03:30");
 
         selection.from_date = selection.through_date.clone();
         let (next, scope) = generate_catalog_report_with_details(&path, &selection)?;

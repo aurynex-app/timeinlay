@@ -4,6 +4,7 @@ import { element, showFieldError, showStatus } from "./controls.js";
 import { invoke, isDuration, isRecord } from "./ipc.js";
 import { isRecordingId } from "./recording-model.js";
 import { ReportDetailsView } from "./report-details.js";
+import { ReportCalendar } from "./report-calendar.js";
 
 /** 集計する現地の日付範囲と、選ばれた案件のID。 */
 interface ReportInput {
@@ -145,7 +146,7 @@ export class ReportView {
   private readonly projectRows = element("project-rows", HTMLTableSectionElement);
   private readonly projectTable = element("report-project-table", HTMLTableElement);
   private readonly noProjectTotals = element("report-no-project-totals", HTMLParagraphElement);
-  private readonly dailyRows = element("daily-rows", HTMLTableSectionElement);
+  private readonly calendar = new ReportCalendar();
   private readonly details = new ReportDetailsView();
   private readonly checks = new Map<string, HTMLInputElement>();
   private initialized = false;
@@ -433,11 +434,7 @@ export class ReportView {
     this.projectRows.replaceChildren(projects);
     this.projectTable.hidden = report.projects.length === 0;
     this.noProjectTotals.hidden = !this.projectTable.hidden;
-    const days = document.createDocumentFragment();
-    for (const { date, actual_time } of report.days) {
-      days.append(reportRow(date, actual_time));
-    }
-    this.dailyRows.replaceChildren(days);
+    this.calendar.render(report.days, report.from_date, report.through_date);
     this.content.hidden = false;
   }
 
@@ -509,7 +506,9 @@ export class ReportView {
     this.stale.textContent = this.hasCurrentReport()
       ? "入力中の条件はまだ適用されていません。適用済みの条件で表示しています。"
       : "前回の集計結果を表示しています。";
-    this.details.update(this.hasCurrentReport() && !this.view.hidden ? this.confirmed : undefined);
+    const current = this.hasCurrentReport() && !this.view.hidden ? this.confirmed : undefined;
+    this.details.update(current);
+    this.calendar.update(current);
   }
 
   /** 日付とタイムゾーンの各入力欄とエラーの表示先を返す。 */

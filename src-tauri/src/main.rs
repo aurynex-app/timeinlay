@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             report::get_report_options,
             report::get_report,
+            report::get_report_day,
             report::get_report_details,
             report::save_csv,
             settings::get_application_settings,

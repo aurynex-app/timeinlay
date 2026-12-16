@@ -1,9 +1,9 @@
-/** VS Codeで確認したローカルファイルとウィンドウの状態を計測プロセスに通知する。 */
+/** VS Codeで確認したローカルファイル、Codexの作業フォルダーとウィンドウの状態を計測プロセスに通知する。 */
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, lstat, mkdtemp, open, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, parse } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, parse } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
@@ -16,11 +16,14 @@ interface Fixtures {
   readonly database: string;
 }
 
-/** 確認できたファイルのパスか、対象が確認できない理由だけを送る。 */
-type Observation =
-  | { kind: "file"; path: string }
-  | { kind: "outside" }
-  | { kind: "unavailable" };
+/** 対象外と、対象を特定できない状態を区別する。 */
+type NoTarget = { kind: "outside" } | { kind: "unavailable" };
+
+/** 通常のファイル照会には前面のファイルだけを返す。 */
+type Observation = { kind: "file"; path: string } | NoTarget;
+
+/** Windows側でCodexを確認した専用の照会に限り、開いているフォルダーを返す。 */
+type CodexObservation = { kind: "workspace"; path: string } | NoTarget;
 
 /** 旧来の試験用計測と、アプリの登録済み案件を使う計測の区別。 */
 type RecordingOptions =
@@ -40,18 +43,18 @@ type CatalogState = "stopped" | "connecting" | "connected" | "stopping";
 const connectionLabels = {
   stopped: ["未接続", "パネルで「接続する」を押してください。"],
   connecting: ["接続中", "TimeInlay 本体を起動してお待ちください。"],
-  connected: ["接続済み", "登録したファイルをエディターで操作すると計測します。"],
+  connected: ["接続済み", "このウィンドウで登録した対象を操作すると計測します。"],
   stopping: ["切断中", "記録を確定しています。"],
 };
 
 /** このウィンドウの計測プロセスが確認した停止理由だけを案内する。 */
 const observationLabels = {
   outside: ["対象外", "登録先のフォルダーとプロジェクトの自動計測設定を確認してください。"],
-  idle: ["操作待ち", "エディターで操作すると計測を再開します。"],
-  locked: ["ロック中", "ロック解除後にエディターで操作してください。"],
-  sleeping: ["スリープ中", "復帰後にエディターで操作してください。"],
+  idle: ["操作待ち", "計測対象を操作すると計測を再開します。"],
+  locked: ["ロック中", "ロック解除後に計測対象を操作してください。"],
+  sleeping: ["スリープ中", "復帰後に計測対象を操作してください。"],
   vscode_window_unconfirmed: ["表示を確認", "ステータスバーと TimeInlay の項目を表示してください。"],
-  connection_error: ["確認待ち", "ローカルファイルを開いてエディター内をクリックしてください。"],
+  connection_error: ["確認待ち", "ローカルファイルを開いて操作してください。Windows の Codex では登録したフォルダーを1つだけ開いてください。"],
   storage_error: ["保存エラー", "TimeInlay 本体で保存状態を確認してください。"],
   permission_denied: ["権限を確認", "TimeInlay 本体で連携手順を確認してください。"],
   not_configured: ["未設定", "TimeInlay 本体で計測対象を登録してください。"],
@@ -60,10 +63,23 @@ const observationLabels = {
 
 /** 状態の通知がないときは実際に計測中かどうかを推測しない。 */
 type CatalogHint = keyof typeof observationLabels | "connected";
-const statusLabels = { ...connectionLabels, ...observationLabels };
+
+/** 計測ツールの照合結果と、次に利用者が行う操作を示す。 */
+const codexLabels = {
+  recording: ["Codex 計測中", "指示の入力中も計測しています。送信しなくても記録に残ります。"],
+  generating: ["生成待ちを計測中", "このチャットを前面にしている間、生成待ちの時間を加算します。"],
+  ready: ["Codex 操作待ち", "このウィンドウの Codex チャットで入力やスクロールをすると計測を開始します。"],
+  unconfirmed: ["Codex 確認待ち", "登録したフォルダーを1つだけ開き、下部に TimeInlay を表示して Codex の入力欄をクリックしてください。"],
+};
+const statusLabels = { ...connectionLabels, ...observationLabels, ...codexLabels };
+const codexStatusTimeoutMs = 2_500;
+
+/** このウィンドウの照合後に通知される表示状態。inactive で通常の接続表示に戻す。 */
+type CodexStatus = keyof typeof codexLabels | "inactive";
 
 /** 計測側から届く対象照会、本体未起動、確定済み終了の通知。 */
-type RecorderMessage = { kind: "sample"; sequence: number }
+type RecorderMessage = { kind: "sample" | "codex_workspace"; sequence: number }
+  | { kind: "codex_status"; state: CodexStatus }
   | { kind: "app_shutdown" }
   | { kind: "desktop_unavailable" };
 
@@ -85,7 +101,7 @@ function refreshCatalogView(): void {
   const session = activeSession?.options.kind === "catalog" ? activeSession : undefined;
   const connecting = starting === "catalog" || automaticStart?.signal.aborted === false;
   const state = session?.catalogState ?? (connecting ? "connecting" : "stopped");
-  const hint = state === "connected" ? session?.hint ?? "connected" : state;
+  const hint = state === "connected" ? session?.displayHint ?? "connected" : state;
   if (windowMarker) {
     const [label, detail] = statusLabels[hint];
     windowMarker.text = `$(clock) TimeInlay ${label}`;
@@ -136,8 +152,15 @@ function readRecorderMessage(line: Buffer): RecorderMessage | undefined {
   if (request.kind === "desktop_unavailable" && Object.keys(request).length === 1) {
     return { kind: "desktop_unavailable" };
   }
+  if (request.kind === "codex_status" && Object.keys(request).length === 2 && "state" in request) {
+    const state = request.state;
+    if (state === "recording" || state === "generating" || state === "ready"
+      || state === "inactive" || state === "unconfirmed") {
+      return { kind: "codex_status", state };
+    }
+  }
   if (
-    request.kind !== "sample" ||
+    (request.kind !== "sample" && request.kind !== "codex_workspace") ||
     !("sequence" in request) ||
     typeof request.sequence !== "number" ||
     !Number.isSafeInteger(request.sequence) ||
@@ -146,7 +169,7 @@ function readRecorderMessage(line: Buffer): RecorderMessage | undefined {
   ) {
     return undefined;
   }
-  return { kind: "sample", sequence: request.sequence };
+  return { kind: request.kind, sequence: request.sequence };
 }
 
 /** Windowsで照合に回す候補を、同じ試験フォルダー内の英数字名の表記違いに絞る。 */
@@ -162,6 +185,31 @@ function isWindowsFixtureCandidate(observed: string, registered: string): boolea
 /** ドライブまたは共有名まで指定されたWindowsの絶対パスだけを扱う。 */
 function isWindowsAbsolutePath(path: string): boolean {
   return isAbsolute(path) && parse(path).root.length > 1;
+}
+
+/** リモート接続やブラウザーで実行中のウィンドウを除外する。 */
+function isLocalDesktop(): boolean {
+  return vscode.env.uiKind === vscode.UIKind.Desktop && vscode.env.remoteName === undefined;
+}
+
+/** 前面のCodexに対応するフォルダーが一意のときだけ、本文や背面エディターを調べずに返す。 */
+function codexWorkspace(): CodexObservation {
+  if (vscode.workspace.getConfiguration("timeinlay").get("trackCodex") !== true) {
+    return { kind: "outside" };
+  }
+  if (!isLocalDesktop() || !vscode.window.state.focused || !vscode.extensions.getExtension("openai.chatgpt")?.isActive) {
+    return { kind: "unavailable" };
+  }
+  const folders = vscode.workspace.workspaceFolders;
+  const uri = folders?.length === 1 ? folders[0].uri : undefined;
+  if (uri?.scheme !== "file" || uri.authority !== "") {
+    return { kind: "unavailable" };
+  }
+  const path = uri.fsPath;
+  if (!/^[A-Za-z]:\\/.test(path) || normalize(path) !== path || /[<>:"|?*\x00-\x1f]/.test(path.slice(3))) {
+    return { kind: "unavailable" };
+  }
+  return { kind: "workspace", path };
 }
 
 /** 同じ拡張ウィンドウで再接続しても変わらない照合値を作る。外部データは含めない。 */
@@ -184,7 +232,10 @@ class RecordingSession {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>
     | ChildProcessByStdio<Writable, null, null>;
   private readonly exited: Promise<boolean>;
-  hint: CatalogHint = "connected";
+  private hint: CatalogHint = "connected";
+  private codexStatus: CodexStatus = "inactive";
+  private codexTimer?: NodeJS.Timeout;
+  private codexWorkspaceUntil = 0;
   private requestLine = Buffer.alloc(0);
   private listeners: vscode.Disposable[] = [];
   private timer?: NodeJS.Timeout;
@@ -195,6 +246,7 @@ class RecordingSession {
   private applicationShutdown = false;
   private desktopUnavailable = false;
   private sampled = false;
+  private readonly supportsCodex: boolean;
 
   /** 計測モードに応じたDBと対象を渡し、シェルを介さずに計測プロセスを起動する。 */
   constructor(executable: string, readonly options: RecordingOptions, private readonly automatic: boolean) {
@@ -203,6 +255,7 @@ class RecordingSession {
       : [process.platform === "win32" ? "record-windows" : "record",
         options.fixtures.database, options.fixtures.a, options.fixtures.b];
     const pullMode = process.platform === "win32" || options.kind === "catalog";
+    this.supportsCodex = process.platform === "win32" && options.kind === "catalog";
     if (pullMode) {
       args.push(String(process.ppid));
     }
@@ -213,12 +266,19 @@ class RecordingSession {
       args.push("--wait-for-desktop");
     }
     this.child = pullMode
-      ? spawn(executable, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+      ? spawn(executable, args, {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+        ...(this.supportsCodex ? { env: {
+          ...process.env, TIMEINLAY_VSCODE_CODEX: "1", TIMEINLAY_VSCODE_CODEX_STATUS: "1",
+        } } : {}),
+      })
       : spawn(executable, args, { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     this.spawned = new Promise<boolean>((resolve) => {
       this.child.once("spawn", () => resolve(true));
       this.child.on("error", () => {
         this.failed = true;
+        this.clearCodexStatus();
         resolve(false);
       });
     });
@@ -280,6 +340,49 @@ class RecordingSession {
     return this.sampled ? "connected" : "connecting";
   }
 
+  /** 保存異常や切断を優先し、最新の通知と矛盾しない場合だけ Codex の状態を表示する。 */
+  get displayHint(): CatalogHint | keyof typeof codexLabels {
+    if (this.hint === "storage_error") return this.hint;
+    if (this.failed) return "connection_lost";
+    if (this.codexStatus !== "inactive" &&
+      (this.hint === "connected"
+        || (this.codexStatus === "ready" && this.hint === "idle")
+        || (this.codexStatus === "unconfirmed" && this.hint === "connection_error"))) {
+      return this.codexStatus;
+    }
+    return this.hint;
+  }
+
+  /** 対象変更や通知の途絶で、以前の作業フォルダーへの通知を無効にする。 */
+  private clearCodexStatus(): void {
+    this.codexWorkspaceUntil = 0;
+    clearTimeout(this.codexTimer);
+    this.codexTimer = undefined;
+    if (this.codexStatus !== "inactive") {
+      this.codexStatus = "inactive";
+      if (activeSession === this) refreshCatalogView();
+    }
+  }
+
+  /** 前面の同じウィンドウの通知だけを表示し、状態が同じ間は期限だけを延長する。 */
+  private receiveCodexStatus(state: CodexStatus): void {
+    if (state === "inactive" || activeSession !== this || !this.sampled || this.closed || this.failed
+      || !vscode.window.state.focused || !isLocalDesktop()
+      || vscode.workspace.getConfiguration("timeinlay").get("trackCodex") !== true
+      || (state !== "unconfirmed" && (performance.now() >= this.codexWorkspaceUntil
+        || codexWorkspace().kind !== "workspace"))) {
+      this.clearCodexStatus();
+      return;
+    }
+    if (state === "unconfirmed") this.codexWorkspaceUntil = 0;
+    clearTimeout(this.codexTimer);
+    this.codexTimer = setTimeout(() => this.clearCodexStatus(), codexStatusTimeoutMs);
+    if (state !== this.codexStatus) {
+      this.codexStatus = state;
+      refreshCatalogView();
+    }
+  }
+
   /** 計測の応答とは独立に状態を読み、終了済みセッションの通知で表示を戻さない。 */
   private async updateHint(database: string): Promise<void> {
     const hint = await readCatalogHint(database);
@@ -288,6 +391,7 @@ class RecordingSession {
     }
     if (hint !== this.hint) {
       this.hint = hint;
+      if (hint !== "connected" && this.displayHint === hint) this.clearCodexStatus();
       refreshCatalogView();
     }
     this.timer = setTimeout(() => void this.updateHint(database), 750);
@@ -311,7 +415,7 @@ class RecordingSession {
     this.publish();
   }
 
-  /** 表示対象やフォーカスが変わった時だけ、対象情報を含まない通知を送る。 */
+  /** 表示対象、フォーカス、Codexの計測条件の変更を対象情報なしで通知する。 */
   private watchEditorChanges(): void {
     let previousGroup = vscode.window.tabGroups.activeTabGroup;
     let previousTab = previousGroup.activeTab;
@@ -327,10 +431,15 @@ class RecordingSession {
       if (group === previousGroup && tab === previousTab && editor === previousEditor && focused === previousFocus) {
         return;
       }
+      const focusChanged = focused !== previousFocus;
       previousGroup = group;
       previousTab = tab;
       previousEditor = editor;
       previousFocus = focused;
+      // 前面を再照合中の Codex が背面のファイルだけを切り替えても、生成待ちを中断しない。
+      // 実際の入力先変更は OS 側でも監視し、次の通常照会からファイルの切替通知に戻す。
+      if (!focusChanged && focused && performance.now() < this.codexWorkspaceUntil) return;
+      this.clearCodexStatus();
       this.send({ kind: "editor_changed" });
     };
 
@@ -340,6 +449,20 @@ class RecordingSession {
       vscode.window.tabGroups.onDidChangeTabs(notifyChange),
       vscode.window.tabGroups.onDidChangeTabGroups(notifyChange),
     ];
+    if (this.supportsCodex) {
+      this.listeners.push(
+        vscode.workspace.onDidChangeWorkspaceFolders(() => {
+          this.clearCodexStatus();
+          this.send({ kind: "editor_changed" });
+        }),
+        vscode.workspace.onDidChangeConfiguration((event) => {
+          if (event.affectsConfiguration("timeinlay.trackCodex")) {
+            this.clearCodexStatus();
+            this.send({ kind: "editor_changed" });
+          }
+        }),
+      );
+    }
   }
 
   /** 最後に終了を1回だけ通知し、計測プロセスが閉じるまで待つ。 */
@@ -358,6 +481,7 @@ class RecordingSession {
   /** 定期通知とエディターの監視を解除する。 */
   private stopObserving(): void {
     clearInterval(this.timer);
+    this.clearCodexStatus();
     for (const listener of this.listeners) {
       listener.dispose();
     }
@@ -392,7 +516,8 @@ class RecordingSession {
       }
       const message = readRecorderMessage(this.requestLine);
       this.requestLine = Buffer.alloc(0);
-      if (!message || this.desktopUnavailable || (message.kind !== "sample" && this.options.kind !== "catalog")) {
+      if (!message || this.desktopUnavailable || (message.kind !== "sample" && this.options.kind !== "catalog")
+        || ((message.kind === "codex_workspace" || message.kind === "codex_status") && !this.supportsCodex)) {
         this.failConnection();
         return;
       }
@@ -403,7 +528,9 @@ class RecordingSession {
         this.stopObserving();
         return;
       }
-      if (message.kind === "desktop_unavailable") {
+      if (message.kind === "codex_status") {
+        this.receiveCodexStatus(message.state);
+      } else if (message.kind === "desktop_unavailable") {
         if (!this.automatic || this.sampled) {
           this.failConnection();
           return;
@@ -419,10 +546,27 @@ class RecordingSession {
             void this.updateHint(this.options.database);
           }
         }
-        this.publish(message.sequence);
+        if (message.kind === "codex_workspace") {
+          const workspace = codexWorkspace();
+          if (workspace.kind === "workspace") {
+            this.codexWorkspaceUntil = performance.now() + codexStatusTimeoutMs;
+          } else {
+            this.resetCodexWorkspace();
+          }
+          this.send({ ...workspace, sequence: message.sequence });
+        } else {
+          this.resetCodexWorkspace();
+          this.publish(message.sequence);
+        }
       }
       offset = newline + 1;
     }
+  }
+
+  /** 通常照会や照合不能時には背面変更の除外を止め、確認待ちの案内は次の通知まで維持する。 */
+  private resetCodexWorkspace(): void {
+    this.codexWorkspaceUntil = 0;
+    if (this.codexStatus !== "unconfirmed") this.clearCodexStatus();
   }
 
   /** 現在の観測を改行区切りのJSONで送る。確認要求への応答には連番を返す。 */
@@ -432,7 +576,8 @@ class RecordingSession {
   }
 
   /** 観測または切り替えを同じパイプに順に送り、送信できない場合は接続を止める。 */
-  private send(message: Observation | (Observation & { sequence: number }) | { kind: "editor_changed" }): void {
+  private send(message: Observation | ((Observation | CodexObservation) & { sequence: number })
+    | { kind: "editor_changed" }): void {
     if (this.closed || this.stopping || this.failed || this.desktopUnavailable || !this.child.stdin.writable) {
       return;
     }
@@ -523,7 +668,7 @@ async function startRecording(
     }
     return false;
   }
-  if (vscode.env.uiKind !== vscode.UIKind.Desktop || vscode.env.remoteName !== undefined) {
+  if (!isLocalDesktop()) {
     if (!automatic) {
       void vscode.window.showWarningMessage(`ローカルの VS Code ウィンドウで${label}を開始してください。`);
     }
@@ -707,27 +852,33 @@ async function stopRecording(kind: RecordingOptions["kind"]): Promise<void> {
   }
 }
 
-/** この端末での次回起動時の接続だけを変更し、現在の計測は維持する。 */
-async function setAutoStart(enabled: boolean): Promise<void> {
+/** 接続パネルから端末単位の設定を変更する。開いているフォルダーの設定には書き込まない。 */
+async function setRecordingOption(option: "autoStart" | "trackCodex", enabled: boolean): Promise<void> {
   try {
     await vscode.workspace.getConfiguration("timeinlay")
-      .update("autoStart", enabled, vscode.ConfigurationTarget.Global);
+      .update(option, enabled, vscode.ConfigurationTarget.Global);
   } catch {
-    void vscode.window.showErrorMessage("自動接続を変更できませんでした。VS Code の設定で TimeInlay を確認してください。");
+    const label = option === "autoStart" ? "自動接続" : "Codex の計測設定";
+    void vscode.window.showErrorMessage(`${label}を変更できませんでした。VS Code の設定で TimeInlay を確認してください。`);
   }
 }
 
 /** 試験とプロジェクト計測のコマンドを登録し、サイドバーの状態を表示する。 */
 export function activate(context: vscode.ExtensionContext): void {
   deactivating = false;
-  if ((process.platform === "win32" || process.platform === "darwin")
-    && vscode.env.uiKind === vscode.UIKind.Desktop && vscode.env.remoteName === undefined) {
+  if ((process.platform === "win32" || process.platform === "darwin") && isLocalDesktop()) {
     windowMarker = createWindowMarker(windowKey());
     context.subscriptions.push(windowMarker);
+    if (process.platform === "win32") {
+      context.subscriptions.push(
+        vscode.commands.registerCommand("timeinlay.enableCodex", () => setRecordingOption("trackCodex", true)),
+        vscode.commands.registerCommand("timeinlay.disableCodex", () => setRecordingOption("trackCodex", false)),
+      );
+    }
   }
   context.subscriptions.push(
-    vscode.commands.registerCommand("timeinlay.enableAutoStart", () => setAutoStart(true)),
-    vscode.commands.registerCommand("timeinlay.disableAutoStart", () => setAutoStart(false)),
+    vscode.commands.registerCommand("timeinlay.enableAutoStart", () => setRecordingOption("autoStart", true)),
+    vscode.commands.registerCommand("timeinlay.disableAutoStart", () => setRecordingOption("autoStart", false)),
     vscode.commands.registerCommand("timeinlay.startPrototype", () => startRecording("prototype", context)),
     vscode.commands.registerCommand("timeinlay.openFixture", openFixture),
     vscode.commands.registerCommand("timeinlay.stopPrototype", () => stopRecording("prototype")),

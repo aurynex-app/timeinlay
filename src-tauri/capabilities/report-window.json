@@ -5,6 +5,7 @@
   "permissions": [
     "allow-get-report-options",
     "allow-get-report",
+    "allow-get-report-day",
     "allow-get-report-details",
     "allow-save-csv",
     "allow-get-application-settings",

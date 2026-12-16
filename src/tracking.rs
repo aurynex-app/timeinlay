@@ -17,6 +17,8 @@ pub const MAX_OBSERVATION_GAP_MS: i64 = 2_500;
 pub enum Observation {
     /// 登録済みのローカルファイルと照合するための、確認済みパス。
     File(PathBuf),
+    /// VS Code のチャットに対応する、単一のローカル作業フォルダー。
+    Workspace(PathBuf),
     /// 登録済みのGoogle文書と照合するための、確認済みのサービス種別と文書ID。
     GoogleDocument(GoogleDocument),
     /// ローカルの連携先で対象または未分類まで確認できた結果。パスを照合せず採用する。
@@ -140,6 +142,12 @@ impl Tracker {
     /// 案件DBの保存と、前面対象の再判定を同じ計測処理で管理する。
     pub fn new_catalog(storage: CatalogRecording) -> Self {
         Self::with_backend(RecordingBackend::Catalog(storage))
+    }
+
+    /// この接続の書き込みが成功し、対象の自動区間を現在も保持しているかを返す。
+    pub fn has_active_catalog_interval(&self) -> bool {
+        self.catalog_recovery.is_none()
+            && matches!(self.active, Some((TrackedTarget::Catalog(_), _)))
     }
 
     /// 案件DBを使う計測の開始後にアプリから終了が要求されたかを確認する。
@@ -282,6 +290,17 @@ impl Tracker {
         self.observe_catalog_terminal_sample(at_utc_ms, observation, input, None)
     }
 
+    /// 照合済みの同じ入力欄で発生した操作について、確認の間に取得した入力時刻も開始候補にする。
+    pub fn observe_catalog_input(
+        &mut self,
+        at_utc_ms: i64,
+        observation: RuleObservation<'_>,
+        input: InputDecision,
+        input_at_utc_ms: i64,
+    ) -> rusqlite::Result<CatalogRecorderHealth> {
+        self.apply_catalog_sample(at_utc_ms, observation, input, None, Some(input_at_utc_ms))
+    }
+
     /// ターミナルの対象を照合し、作業フォルダーが不明な場合だけ確認済みのセッションを記録する。
     pub fn observe_catalog_terminal_sample(
         &mut self,
@@ -289,6 +308,18 @@ impl Tracker {
         observation: RuleObservation<'_>,
         input: InputDecision,
         terminal_session: Option<&TerminalSessionKey>,
+    ) -> rusqlite::Result<CatalogRecorderHealth> {
+        self.apply_catalog_sample(at_utc_ms, observation, input, terminal_session, None)
+    }
+
+    /// 対象と操作の継続を照合し、区間開始と途中保存を同じ判定結果で直列に行う。
+    fn apply_catalog_sample(
+        &mut self,
+        at_utc_ms: i64,
+        observation: RuleObservation<'_>,
+        input: InputDecision,
+        terminal_session: Option<&TerminalSessionKey>,
+        input_at_utc_ms: Option<i64>,
     ) -> rusqlite::Result<CatalogRecorderHealth> {
         self.ensure_catalog_ready()?;
         if input.reset && input.idle_cutoff_utc_ms.is_none() {
@@ -362,7 +393,24 @@ impl Tracker {
                         .as_ref()
                         .is_some_and(|(_, last_seen_at)| checkpoint_at >= *last_seen_at))
             {
-                self.update_interval(checkpoint_at, Some(TrackedTarget::Catalog(target.clone())))?;
+                let observed = TrackedTarget::Catalog(target.clone());
+                // 直前に同じ対象を確認した後の入力だけを使い、未確認の空白は加算しない。
+                let start = input_at_utc_ms.filter(|&at| {
+                    self.active.is_none()
+                        && input.fresh
+                        && at < checkpoint_at
+                        && self
+                            .catalog_confirmation
+                            .as_ref()
+                            .is_some_and(|(_, previous)| at > *previous)
+                });
+                if let Some(start) = start {
+                    self.update_interval(start, Some(observed.clone()))?;
+                }
+                // 別の計測元が使用中の場合は、次の新しい操作まで開始を再試行しない。
+                if start.is_none() || self.active.is_some() {
+                    self.update_interval(checkpoint_at, Some(observed))?;
+                }
             }
         } else {
             self.disconnect()?;
@@ -550,7 +598,7 @@ fn catalog_target(
         }
     };
     let (source, key) = match observation {
-        RuleObservation::VscodeFile(path) => {
+        RuleObservation::VscodeFile(path) | RuleObservation::VscodeWorkspace(path) => {
             (RecordingSource::Vscode, Some(path.to_str()?.to_owned()))
         }
         RuleObservation::TerminalDirectory(path) => {

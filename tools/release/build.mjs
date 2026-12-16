@@ -158,6 +158,7 @@ function packageExtensions(output, staging) {
     "2. VS Code 左側の時計か下部の「TimeInlay」をクリックし、「接続する」を押します。\n" +
     "3. 初回はインストール先の timeinlay-prototype.exe（macOS では timeinlay-prototype）を選びます。\n" +
     "4. 「接続済み」になったら、登録したフォルダー内のファイルをエディターで操作します。\n\n" +
+    "Windows 11でCodexの操作と生成待ちを含めるには、登録したフォルダーを1つだけ開き、時計パネルで「Codex の計測をオンにする」を押します。チャットで操作を開始し、生成中はそのチャットを前面にしておきます。\n\n" +
     "パネルから次回起動時の自動接続を設定できます。今の接続を終了するときは「接続を解除」を押します。\n");
   run(process.execPath, [
     vsce, "package", "--no-dependencies", "--allow-missing-repository", "--skip-license",

@@ -284,27 +284,76 @@
               <div><dt>タイムゾーン</dt><dd id="time-zone"></dd></div>
             </dl>
           </section>
+          <section class="panel daily-calendar" aria-labelledby="daily-title">
+            <header class="daily-header">
+              <h2 id="daily-title">日別の実作業時間</h2>
+              <div class="daily-navigation" role="group" aria-label="表示する月">
+                <button id="daily-prev" type="button" class="secondary" aria-label="前の月" title="前の月">
+                  <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4-6 6 6 6"/></svg>
+                </button>
+                <select id="daily-month" aria-label="表示月"></select>
+                <button id="daily-next" type="button" class="secondary" aria-label="次の月" title="次の月">
+                  <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4 6 6-6 6"/></svg>
+                </button>
+              </div>
+            </header>
+            <div class="daily-legend subtle">
+              <span id="daily-count" aria-live="polite"></span>
+              <span>稼働なし</span>
+              <span id="daily-outside" hidden>集計期間外</span>
+            </div>
+            <table class="daily-grid" aria-labelledby="daily-title daily-month" aria-describedby="daily-hint">
+              <thead>
+                <tr>
+                  <th scope="col">日</th><th scope="col">月</th><th scope="col">火</th><th scope="col">水</th>
+                  <th scope="col">木</th><th scope="col">金</th><th scope="col">土</th>
+                </tr>
+              </thead>
+              <tbody id="daily-rows"></tbody>
+            </table>
+            <p id="daily-hint" class="subtle">稼働日を選ぶと、作業した時間帯を確認できます。</p>
+          </section>
+          <dialog id="daily-dialog" aria-labelledby="daily-dialog-title">
+            <header class="daily-header">
+              <h2 id="daily-dialog-title"></h2>
+              <button type="button" class="secondary" id="daily-dialog-close" autofocus>閉じる</button>
+            </header>
+            <div class="daily-summary">
+              <div>
+                <p class="subtle">実作業時間</p>
+                <p id="daily-total"></p>
+              </div>
+              <span id="daily-zone" class="subtle"></span>
+            </div>
+            <p id="daily-status" class="status" role="status"></p>
+            <button id="daily-retry" type="button" class="secondary" hidden>再試行</button>
+            <div id="daily-details" hidden>
+              <div id="daily-timeline" aria-hidden="true">
+                <svg viewBox="0 0 86400 1" preserveAspectRatio="none" id="daily-blocks"></svg>
+                <div><span>0時</span><span>6時</span><span>12時</span><span>18時</span><span>24時</span></div>
+              </div>
+              <div class="daily-list" role="region" aria-labelledby="daily-interval-count" tabindex="0">
+                <table aria-label="稼働時間帯の一覧">
+                  <thead><tr><th scope="col" id="daily-interval-count">稼働時間帯</th><th scope="col">実作業時間</th></tr></thead>
+                  <tbody id="daily-interval-rows"></tbody>
+                </table>
+                <button id="daily-more" type="button" class="secondary" hidden>さらに表示</button>
+              </div>
+              <p class="subtle">重複する時間帯はまとめて表示します。日をまたぐ場合は、この日の分だけを表示します。</p>
+            </div>
+          </dialog>
           <section class="panel report-unassigned" aria-labelledby="report-unassigned-heading">
             <h2 id="report-unassigned-heading">未分類の記録</h2>
             <p id="unassigned-count"></p>
           </section>
-          <div class="breakdown">
-            <section class="panel" aria-labelledby="project-title">
-              <h2 id="project-title">プロジェクト別工数</h2>
-              <p id="report-no-project-totals" class="subtle" hidden>プロジェクトが選択されていません。</p>
-              <table id="report-project-table" aria-labelledby="project-title">
-                <thead><tr><th scope="col">プロジェクト</th><th scope="col">工数</th></tr></thead>
-                <tbody id="project-rows"></tbody>
-              </table>
-            </section>
-            <section class="panel" aria-labelledby="daily-title">
-              <h2 id="daily-title">日別の実作業時間</h2>
-              <table aria-labelledby="daily-title">
-                <thead><tr><th scope="col">日付</th><th scope="col">実作業時間</th></tr></thead>
-                <tbody id="daily-rows"></tbody>
-              </table>
-            </section>
-          </div>
+          <section class="panel report-project-totals" aria-labelledby="project-title">
+            <h2 id="project-title">プロジェクト別工数</h2>
+            <p id="report-no-project-totals" class="subtle" hidden>プロジェクトが選択されていません。</p>
+            <table id="report-project-table" aria-labelledby="project-title">
+              <thead><tr><th scope="col">プロジェクト</th><th scope="col">工数</th></tr></thead>
+              <tbody id="project-rows"></tbody>
+            </table>
+          </section>
           <details id="report-interval-details" class="panel">
             <summary>区間明細</summary>
             <p class="subtle">期間をまたぐ区間は、集計期間内の部分を表示します。</p>
