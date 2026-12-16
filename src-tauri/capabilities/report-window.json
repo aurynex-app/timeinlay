@@ -15,6 +15,7 @@
     "allow-get-recording-status",
     "allow-get-recording-generation",
     "allow-get-recording-setup",
+    "allow-open-macos-setup",
     "allow-register-chrome-host",
     "allow-start-terminal-recorder",
     "allow-stop-terminal-recorder",

@@ -14,6 +14,7 @@ type TerminalScriptDiagnosis = typeof terminalDiagnoses[number];
 
 /** 個別に接続や計測の状態を確認できる計測元。 */
 type RecordingSource = typeof sources[number];
+type MacSetupAction = "accessibility" | "shared_observer" | "terminal_observer" | "vscode_tool";
 
 /** アプリに準備された連携ツールとシェルの接続手順。 */
 interface RecordingSetup {
@@ -79,9 +80,7 @@ export class RecordingSourcesView {
   private readonly controls: HTMLDivElement;
   private readonly refreshButton: HTMLButtonElement;
   private readonly terminal: HTMLHeadingElement;
-  private readonly macGuide: HTMLParagraphElement;
-  private readonly macTerminalGuide: HTMLDivElement;
-  private readonly windowsTerminalGuide: HTMLParagraphElement;
+  private readonly platformGuides: NodeListOf<HTMLElement>;
   private readonly terminalPreferenceStatus: HTMLParagraphElement;
   private readonly terminalProfileStatus: HTMLParagraphElement;
   private readonly terminalScriptStatus: HTMLParagraphElement;
@@ -115,9 +114,8 @@ export class RecordingSourcesView {
     this.controls = sourceElement(content, "source-controls", HTMLDivElement);
     this.refreshButton = sourceElement(content, "refresh-recording-sources", HTMLButtonElement);
     this.terminal = sourceElement(content, "terminal-source", HTMLHeadingElement);
-    this.macGuide = sourceElement(content, "mac-guide", HTMLParagraphElement);
-    this.macTerminalGuide = sourceElement(content, "mac-terminal-guide", HTMLDivElement);
-    this.windowsTerminalGuide = sourceElement(content, "windows-terminal-guide", HTMLParagraphElement);
+    this.platformGuides = content.querySelectorAll<HTMLElement>("[data-platform]");
+    this.prepareMacGuides(content);
     this.terminalPreferenceStatus = sourceElement(content, "terminal-preference-status", HTMLParagraphElement);
     this.terminalProfileStatus = sourceElement(content, "terminal-profile-status", HTMLParagraphElement);
     this.terminalScriptStatus = sourceElement(content, "terminal-script-status", HTMLParagraphElement);
@@ -141,6 +139,50 @@ export class RecordingSourcesView {
     setupChanges.addEventListener("change", () => void this.refresh());
   }
 
+  /** VS Code 経由の観測は macOS が Visual Studio Code 本体の許可を判定する。 */
+  private prepareMacGuides(content: DocumentFragment): void {
+    this.bindMacAction(
+      sourceElement(content, "vscode-accessibility", HTMLButtonElement),
+      sourceElement(content, "vscode-mac-message", HTMLParagraphElement),
+      "accessibility",
+    );
+    const template = element("mac-permission-template", HTMLTemplateElement);
+    content.querySelectorAll<HTMLElement>("[data-mac-permission]").forEach((panel) => {
+      const observer = panel.dataset.macPermission;
+      if (observer !== "shared_observer" && observer !== "terminal_observer") {
+        throw new Error("アクセス許可の案内を初期化できませんでした。");
+      }
+      const guide = document.importNode(template.content, true);
+      const message = sourceElement(guide, "mac-message", HTMLParagraphElement);
+      this.bindMacAction(sourceElement(guide, "open-accessibility", HTMLButtonElement), message, "accessibility");
+      this.bindMacAction(sourceElement(guide, "show-observer", HTMLButtonElement), message, observer);
+      panel.append(guide);
+    });
+    this.bindMacAction(
+      sourceElement(content, "show-vscode-tool", HTMLButtonElement),
+      sourceElement(content, "vscode-tool-message", HTMLParagraphElement),
+      "vscode_tool",
+    );
+  }
+
+  /** 設定や Finder を開くだけで、許可の変更は利用者がシステム設定で行う。 */
+  private bindMacAction(button: HTMLButtonElement, message: HTMLParagraphElement, action: MacSetupAction): void {
+    button.addEventListener("click", async () => {
+      if (this.platform !== "macos" || this.screen.hidden || button.disabled) {
+        return;
+      }
+      button.disabled = true;
+      showStatus(message, "");
+      try {
+        await invoke("open_macos_setup", { action });
+      } catch (error) {
+        showStatus(message, operationError(error, "システム設定または Finder を開けませんでした。"), true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   /** 現在のOSに対応する手順に切り替え、3件の状態を読み直す。 */
   async load(platform: RecordingPlatform | undefined): Promise<void> {
     this.platform = platform;
@@ -148,9 +190,9 @@ export class RecordingSourcesView {
     this.list.hidden = !supported;
     this.controls.hidden = !supported;
     this.unavailable.hidden = supported;
-    this.macGuide.hidden = platform !== "macos";
-    this.macTerminalGuide.hidden = platform !== "macos";
-    this.windowsTerminalGuide.hidden = platform !== "windows";
+    this.platformGuides.forEach((guide) => {
+      guide.hidden = guide.dataset.platform !== platform;
+    });
     this.terminalPreferenceStatus.hidden = true;
     this.terminalProfileStatus.hidden = true;
     this.terminalScriptStatus.hidden = true;
@@ -214,6 +256,10 @@ export class RecordingSourcesView {
       const kind = isRecord(status.value) ? status.value.kind : undefined;
       let label = recordingStatusLabel(status.value);
       let failed = status.failed;
+      if (source === "vscode" && kind === "permission_denied" && this.platform === "macos") {
+        label = "計測停止中。「アクセシビリティ」で Visual Studio Code の許可を確認してください。";
+        failed = true;
+      }
       if (kind === "not_connected" && setup) {
         if (!setup[`${source}_available`]) {
           label = "計測ツールが見つかりません";

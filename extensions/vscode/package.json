@@ -42,12 +42,12 @@
       },
       {
         "view": "timeinlay.recording",
-        "contents": "初回は TimeInlay のインストール先にある timeinlay-prototype.exe を選んでください。",
+        "contents": "選択画面が開いたら、TimeInlay のインストール先にある timeinlay-prototype.exe を選んでください。",
         "when": "timeinlay.catalogState == stopped && isWindows"
       },
       {
         "view": "timeinlay.recording",
-        "contents": "初回は TimeInlay.app 内の Contents/MacOS/timeinlay-prototype を選んでください。",
+        "contents": "選択画面が開いたら、TimeInlay.app を選んでください。候補にない場合は「別の場所から選ぶ…」からアプリ本体を指定できます。",
         "when": "timeinlay.catalogState == stopped && isMac"
       },
       {
@@ -57,7 +57,7 @@
       },
       {
         "view": "timeinlay.recording",
-        "contents": "接続中…\nTimeInlay 本体を起動し、ファイル選択画面が開いたら計測ツールを選んでください。",
+        "contents": "接続中…\nTimeInlay 本体を起動し、選択画面が開いたら接続先を選んでください。",
         "when": "timeinlay.catalogState == connecting"
       },
       {
@@ -89,6 +89,11 @@
         "view": "timeinlay.recording",
         "contents": "保存エラー\n計測を停止しました。TimeInlay 本体で保存状態と空き容量を確認してください。",
         "when": "timeinlay.catalogHint == storage_error"
+      },
+      {
+        "view": "timeinlay.recording",
+        "contents": "接続済み・計測停止中\nアクセシビリティの許可が必要です。\n[アクセシビリティを開く](command:timeinlay.openMacAccessibility)\n「Visual Studio Code」をオンにしてください。一覧にない場合は「＋」から追加します。\nVS Code に戻り、登録したファイルか、登録フォルダー内のファイルをエディターで操作してください。",
+        "when": "isMac && timeinlay.catalogHint == permission_denied"
       },
       {
         "view": "timeinlay.recording",
@@ -186,7 +191,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "compile": "tsc",
-    "test:windows": "npm run compile && node --test tests/windows-observation.cjs"
+    "test": "npm run compile && node --test tests/windows-observation.cjs",
+    "test:windows": "npm test"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

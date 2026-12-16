@@ -86,8 +86,10 @@ private final class ForegroundObservation: @unchecked Sendable {
     private static let windowMarkerPrefix = "timeinlay.timeinlay-prototype.catalog-window."
     private static let workbenchContainers: Set<String> = ["AXWebArea", "AXGroup", "AXLayoutArea", "AXSplitGroup", "AXScrollArea", "AXGenericElement"]
     private static let focusBudgetMs = 40
-    private static let maxFocusAncestors = 24
-    private static let maxSearchElements = 96
+    // VS Code の入力面から AXWebArea まで 25 階層以上、作業画面の照合に 100 要素以上を使う場合がある。
+    // 分割表示の余地を持たせつつ、探索時間と識別子の一意性の確認は維持する。
+    private static let maxFocusAncestors = 48
+    private static let maxSearchElements = 256
 
     private let application: NSRunningApplication
     private let bundle: String

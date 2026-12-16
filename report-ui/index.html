@@ -527,6 +527,15 @@
         </section>
       </section>
     </main>
+    <template id="mac-permission-template">
+      <strong>初回のアクセス許可</strong>
+      <p>下のボタンを順に押し、Finder で選択されたファイルを「アクセシビリティ」の一覧にドラッグして、スイッチをオンにしてください。</p>
+      <div class="form-actions">
+        <button type="button" class="secondary" data-open-accessibility>1. アクセシビリティを開く</button>
+        <button type="button" class="secondary" data-show-observer>2. 許可するファイルを Finder で表示</button>
+      </div>
+      <p class="status" data-mac-message role="status"></p>
+    </template>
     <template id="recording-sources-template">
       <p class="status" data-source-unavailable role="status">計測元の対応状況を確認しています。</p>
       <ul class="recording-sources" data-source-list role="list" hidden>
@@ -537,14 +546,31 @@
           </div>
           <details class="recording-source-setup">
             <summary>VS Code の連携手順</summary>
+            <div class="mac-permission" data-platform="macos" hidden>
+              <strong>Visual Studio Code のアクセス許可</strong>
+              <p>「アクセシビリティ」で Visual Studio Code をオンにします。一覧にない場合は「＋」から「アプリケーション」→「Visual Studio Code」を選びます。</p>
+              <p>許可は VS Code 全体に適用されます。信頼できる場合のみオンにしてください。</p>
+              <div class="form-actions">
+                <button type="button" class="secondary" data-vscode-accessibility>アクセシビリティを開く</button>
+              </div>
+              <p class="status" data-vscode-mac-message role="status"></p>
+            </div>
             <ol>
               <li>「プロジェクト・計測対象」で自動計測を有効にし、作業フォルダーを「VS Code のフォルダー」として登録します。1つのファイルだけを計測する場合は「VS Code のファイル」を選びます。</li>
               <li>TimeInlay の拡張機能をインストールした VS Code で、左側の時計アイコンか、下のステータスバーの「TimeInlay」をクリックします。</li>
-              <li>開いたパネルで「接続する」を押します。計測ツールを選ぶ画面が出たら、TimeInlay のインストール先にある <code>timeinlay-prototype.exe</code>（macOS では <code>TimeInlay.app/Contents/MacOS/timeinlay-prototype</code>）を選びます。</li>
-              <li>接続後、登録したファイルかフォルダー内のファイルを開き、エディターで操作すると計測が始まります。</li>
+              <li>「接続する」を押します。
+                <span data-platform="macos" hidden>選択画面が開いたら、TimeInlay.app を選んでください。候補にない場合は「別の場所から選ぶ…」からアプリ本体を指定できます。</span>
+                <span data-platform="windows" hidden>選択画面が開いたら、インストール先の <code>timeinlay-prototype.exe</code> を選んでください。</span>
+              </li>
+              <li>接続後、登録したファイルかフォルダー内のファイルを開き、1秒ほど待ってからエディター内をクリックします。計測は新しい操作から始まります。</li>
             </ol>
             <p>次回の起動時も接続するには、パネルで自動接続をオンにします。今の接続を終了するときは「接続を解除」を押します。</p>
-            <p data-mac-guide hidden>macOS では、システム設定の「アクセシビリティ」に観測ツール <code>timeinlay-chrome-macos-observer</code> を追加します。Chrome の計測でも同じツールを使います。</p>
+            <details class="mac-tool-help" data-platform="macos" hidden>
+              <summary>VS Code でアプリを選べないとき</summary>
+              <p>「別の場所から選ぶ…」で開いたファイル選択画面に、Finder で選択された <code>timeinlay-prototype</code> をドラッグしてください。</p>
+              <button type="button" class="secondary" data-show-vscode-tool>接続用ファイルを Finder で表示</button>
+              <p class="status" data-vscode-tool-message role="status"></p>
+            </details>
           </details>
         </li>
         <li class="recording-source">
@@ -555,6 +581,7 @@
           <p class="subtle">Google ドキュメント・スプレッドシート・スライド</p>
           <details class="recording-source-setup">
             <summary>Chrome の連携手順</summary>
+            <div class="mac-permission" data-platform="macos" data-mac-permission="shared_observer" hidden></div>
             <ol>
               <li>「プロジェクト・計測対象」で、計測する Google 文書を自動計測がオンのプロジェクトに登録します。</li>
               <li>Chrome の <code>chrome://extensions</code> に表示される TimeInlay 拡張の ID を下に入力し、計測ホストを登録します。</li>
@@ -577,9 +604,10 @@
           </div>
           <details class="recording-source-setup">
             <summary>ターミナルの連携手順</summary>
-            <p data-windows-terminal-guide hidden>新しいタブや分割ペインを TimeInlay PowerShell プロファイルで開くと自動で接続します。プロファイルが表示されない場合は、Windows Terminal の全ウィンドウを閉じて開き直してください。接続できるのは8ペインまでです。開いているペインからは下のコマンドで参加できます。</p>
-            <div data-mac-terminal-guide hidden>
-              <p>標準ターミナルを開いてからオートメーションの許可を確認します。システム設定の「アクセシビリティ」には <code>timeinlay-terminal-macos-observer</code> を追加します。</p>
+            <p data-platform="windows" hidden>新しいタブや分割ペインを TimeInlay PowerShell プロファイルで開くと自動で接続します。プロファイルが表示されない場合は、Windows Terminal の全ウィンドウを閉じて開き直してください。接続できるのは8ペインまでです。開いているペインからは下のコマンドで参加できます。</p>
+            <div data-platform="macos" hidden>
+              <div class="mac-permission" data-mac-permission="terminal_observer"></div>
+              <p>標準ターミナルを開いてからオートメーションの許可を確認します。</p>
               <button type="button" class="secondary" data-terminal-permission disabled>オートメーションの許可を確認</button>
             </div>
             <p>有効にすると、次回の TimeInlay 起動時にも連携します。</p>

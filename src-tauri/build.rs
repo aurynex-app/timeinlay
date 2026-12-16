@@ -18,6 +18,7 @@ fn main() {
             "get_recording_status",
             "get_recording_generation",
             "get_recording_setup",
+            "open_macos_setup",
             "register_chrome_host",
             "start_terminal_recorder",
             "stop_terminal_recorder",

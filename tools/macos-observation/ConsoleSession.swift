@@ -37,10 +37,10 @@ enum ConsoleSessionState: Equatable {
         let root = IORegistryGetRootEntry(0)
         guard root != 0 else { return .unavailable }
         defer { IOObjectRelease(root) }
-        var properties: Unmanaged<CFMutableDictionary>?
-        guard IORegistryEntryCreateCFProperties(root, &properties, nil, 0) == KERN_SUCCESS,
-              let values = properties?.takeRetainedValue() as? [String: Any],
-              let users = values["IOConsoleUsers"] as? [[String: Any]]
+        // 入力の前後に繰り返す確認なので、レジストリ全体の展開を避けて必要な項目だけ取得する。
+        guard let users = IORegistryEntryCreateCFProperty(
+            root, "IOConsoleUsers" as CFString, nil, 0
+        )?.takeRetainedValue() as? [[String: Any]]
         else { return .unavailable }
         let consoleUsers = users.filter { $0["kCGSSessionOnConsoleKey"] as? Bool == true }
         guard consoleUsers.count == 1, let console = consoleUsers.first,
@@ -48,7 +48,9 @@ enum ConsoleSessionState: Equatable {
               console["kCGSessionLoginDoneKey"] as? Bool == true
         else { return .unavailable }
         let sessionLocked = console[screenLockKey] as? Bool
-        let consoleLocked = values["IOConsoleLocked"] as? Bool
+        let consoleLocked = IORegistryEntryCreateCFProperty(
+            root, "IOConsoleLocked" as CFString, nil, 0
+        )?.takeRetainedValue() as? Bool
         if sessionLocked == true || consoleLocked == true { return .locked }
         // IOKitはロック予約中にもfalseを返す。遷移中は解除したと判断しない。
         if let deadline = console["CGSSessionScreenLockedTime"], (deadline as? NSNumber)?.uint64Value != 0 {

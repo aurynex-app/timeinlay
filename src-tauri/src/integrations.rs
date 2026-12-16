@@ -1,4 +1,4 @@
-//! 利用者が選んだChrome拡張とターミナルだけに、ローカルの計測連携を用意する。
+//! 利用者が選んだ計測元のローカル連携と、OSごとの設定を補助する。
 
 #[cfg(windows)]
 #[path = "terminal_profile.rs"]
@@ -237,6 +237,51 @@ pub(crate) async fn get_recording_setup(app: AppHandle) -> Result<RecordingSetup
     })
     .await
     .map_err(|_| "計測元の準備状況を確認できませんでした。")?
+}
+
+/// 画面からパスやURLを受け取らず、設定画面の表示と同梱ファイルの選択だけを許可する。
+fn macos_setup_command(
+    action: &str,
+    locate: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<Command, &'static str> {
+    let mut command = Command::new("/usr/bin/open");
+    let name = match action {
+        "accessibility" => {
+            command.arg(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            );
+            return Ok(command);
+        }
+        "shared_observer" => "timeinlay-chrome-macos-observer",
+        "terminal_observer" => "timeinlay-terminal-macos-observer",
+        "vscode_tool" => "timeinlay-prototype",
+        _ => return Err("指定された設定操作には対応していません。"),
+    };
+    let path = locate(name)
+        .ok_or("計測ツールが見つかりません。TimeInlayのインストール先を確認してください。")?;
+    command.arg("-R").arg(path);
+    Ok(command)
+}
+
+/// macOSのアクセシビリティ設定を開くか、対象のツールをFinderで選択する。
+#[tauri::command]
+pub(crate) async fn open_macos_setup(app: AppHandle, action: String) -> Result<(), &'static str> {
+    if !cfg!(target_os = "macos") {
+        return Err("この設定操作はmacOSでのみ利用できます。");
+    }
+    const ERROR: &str = "システム設定またはFinderを開けませんでした。";
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut command = macos_setup_command(&action, |name| companion_path(&app, name))?;
+        let status = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| ERROR)?;
+        status.success().then_some(()).ok_or(ERROR)
+    })
+    .await
+    .map_err(|_| ERROR)?
 }
 
 /// ターミナルの設定や子プロセスを読めない場合も、他の計測元の準備状況は返せるようにする。
@@ -811,9 +856,50 @@ mod registration {
 
 #[cfg(test)]
 mod tests {
-    //! ローカル登録で許可するChromeオリジンの範囲を確認する。
+    //! ローカル連携の設定操作と許可される対象を確認する。
 
     use super::*;
+
+    /// 設定画面には固定URLだけを渡し、同梱ツールは実行せずにFinderで選択する。
+    #[test]
+    fn macos_setup_opens_accessibility_or_reveals_the_selected_tool() {
+        let command = macos_setup_command("accessibility", |_| unreachable!()).unwrap();
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        assert!(
+            command.get_args().eq([
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            ])
+        );
+        for (action, name) in [
+            ("shared_observer", "timeinlay-chrome-macos-observer"),
+            ("terminal_observer", "timeinlay-terminal-macos-observer"),
+            ("vscode_tool", "timeinlay-prototype"),
+        ] {
+            let folder = Path::new("/Applications/TimeInlay Test.app/Contents/MacOS");
+            let command = macos_setup_command(action, |tool| Some(folder.join(tool))).unwrap();
+            assert_eq!(command.get_program(), "/usr/bin/open");
+            assert!(
+                command
+                    .get_args()
+                    .eq(["-R", folder.join(name).to_str().unwrap()])
+            );
+            assert!(macos_setup_command(action, |_| None).is_err());
+        }
+    }
+
+    /// 画面からの任意のパス、URL、オプションはファイル検索に渡さない。
+    #[test]
+    fn macos_setup_rejects_unknown_actions() {
+        for action in [
+            "",
+            "/Applications/Other.app",
+            "https://example.com",
+            "-a",
+            "../vscode_tool",
+        ] {
+            assert!(macos_setup_command(action, |_| unreachable!()).is_err());
+        }
+    }
 
     /// 短時間の再終了で待機が伸び、30秒稼働した次の故障や利用者の解除では初期化する。
     #[test]

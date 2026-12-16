@@ -166,8 +166,9 @@ function packageExtensions(output, staging) {
   writeFileSync(join(stage, "README.md"),
     "# TimeInlay\n\nVS Codeの作業をTimeInlayのプロジェクトへ記録します。\n\n" +
     "1. TimeInlay 本体で自動計測をオンにし、作業フォルダーを「VS Code のフォルダー」として登録します。\n" +
+    "   Mac では「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で Visual Studio Code をオンにします。許可は VS Code 全体に適用されます。\n" +
     "2. VS Code 左側の時計か下部の「TimeInlay」をクリックし、「接続する」を押します。\n" +
-    "3. 初回はインストール先の timeinlay-prototype.exe（macOS では timeinlay-prototype）を選びます。\n" +
+    "3. 選択画面が開いたら、Mac では TimeInlay.app を選びます。候補にない場合は「別の場所から選ぶ…」からアプリ本体を指定します。Windows ではインストール先の timeinlay-prototype.exe を選びます。\n" +
     "4. 「接続済み」になったら、登録したフォルダー内のファイルをエディターで操作します。\n\n" +
     "Windows 11でCodexの操作と生成待ちを含めるには、登録したフォルダーを1つだけ開き、時計パネルで「Codex の計測をオンにする」を押します。チャットで操作を開始し、生成中はそのチャットを前面にしておきます。\n\n" +
     "パネルから次回起動時の自動接続を設定できます。今の接続を終了するときは「接続を解除」を押します。\n");

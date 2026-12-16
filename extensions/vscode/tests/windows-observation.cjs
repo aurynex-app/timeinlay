@@ -1,7 +1,7 @@
-/** Windows向けの対象通知を、VS Codeのイベントと子プロセスの標準入出力で検証する。 */
+/** Windows・macOS向けの接続と対象通知を、VS Codeのイベントと子プロセスの標準入出力で検証する。 */
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { readFileSync } = require("node:fs");
+const { constants, readFileSync } = require("node:fs");
 const { createRequire } = require("node:module");
 const { dirname, join, resolve, posix, win32 } = require("node:path");
 const { PassThrough, Writable } = require("node:stream");
@@ -572,6 +572,7 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
   const marker = { show() {}, dispose() {} };
   const hints = [];
   const health = { name: "" };
+  const settingsCalls = [];
   const env = { uiKind: 1 };
   const extensions = { codex: { isActive: true },
     /** Codexの有効状態だけを照会し、拡張を強制的に起動しない。 */
@@ -625,7 +626,7 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
     tabGroups: { activeTabGroup: {}, onDidChangeTabs: watch("tabs"), onDidChangeTabGroups: watch("groups") },
     onDidChangeActiveTextEditor: watch("editor"),
     onDidChangeWindowState: watch("focus"),
-    showOpenDialog: async () => [fileUri(platform === "win32" ? "C:\\Trial\\test.exe" : "/tmp/test")],
+    showOpenDialog: async () => [fileUri(platform === "win32" ? "C:\\Trial\\test.exe" : "/tmp/timeinlay-prototype")],
     showInformationMessage: async () => undefined,
     showErrorMessage: (message) => errors.push(message),
   };
@@ -649,7 +650,8 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
     "node:path": platform === "win32" ? win32 : posix,
     "node:os": { homedir: () => "/tmp/home", tmpdir: () => "C:\\Trial" },
     "node:fs/promises": {
-      stat: async () => ({ isFile: () => true }),
+      stat: async (path) => ({ isFile: () => platform === "win32" || path === "/tmp/timeinlay-prototype" }),
+      access: async (path) => assert.equal(path, "/tmp/timeinlay-prototype"),
       lstat: async () => ({ isFile: () => !!health.name, size: health.name.length }),
       open: async () => ({
         read: async (buffer) => ({ buffer, bytesRead: buffer.write(health.name) }), close: async () => undefined,
@@ -657,6 +659,10 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
       mkdtemp: async () => "C:\\Trial\\fixture", writeFile: async () => undefined,
     },
     "node:child_process": {
+      /** システム設定を開かずに、利用者が押したリンクの呼び出しを確認する。 */
+      execFile(file, args, callback) {
+        settingsCalls.push({ file, args, callback });
+      },
       /** Windows の通常計測だけが Codex の状態通知を受け入れる。 */
       spawn(_command, _args, options) {
         const flag = platform === "win32" && !prototype ? "1" : undefined;
@@ -675,7 +681,7 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
     assert.deepEqual(events.eventNames(), []);
   });
   await commands.get(prototype ? "timeinlay.startPrototype" : "timeinlay.startCatalogRecording")();
-  return { child, sent, commands, env, window, workspace, extensions, folder, events, errors, marker, hints, health };
+  return { child, sent, commands, env, window, workspace, extensions, folder, events, errors, marker, hints, health, settingsCalls };
 }
 
 test("Codexの計測・生成待ち・操作待ち・確認待ちをネイティブの通知で表示する", async (t) => {
@@ -775,6 +781,45 @@ test("Codexの状態と背面変更の除外は2.5秒で期限切れになり、
   window.tabGroups.activeTabGroup = {};
   events.emit("groups");
   assert.equal(sent.at(-1).kind, "editor_changed");
+});
+
+test("Macの権限不足は接続中の時計とパネルで案内し、操作したときだけ設定を開く", async (t) => {
+  const { child, commands, window, marker, hints, health, settingsCalls, errors } = await openCodexTest(t, "darwin");
+  const guide = require("../package.json").contributes.viewsWelcome.find(
+    (item) => item.view === "timeinlay.recording" && item.when === "isMac && timeinlay.catalogHint == permission_denied",
+  );
+  const command = "timeinlay.openMacAccessibility";
+  assert.ok(guide.contents.includes(`(command:${command})`));
+  const open = commands.get(command);
+  open();
+  window.state.focused = false;
+  health.name = "permission_denied";
+  child.stdout.write('{"kind":"sample","sequence":1}\n');
+  await new Promise(setImmediate);
+  assert.equal(hints.at(-1), "permission_denied");
+  assert.equal(marker.text, "$(clock) TimeInlay 権限を確認");
+  for (const text of [marker.tooltip, guide.contents]) {
+    assert.match(text, /接続済み/);
+    assert.match(text, /アクセシビリティ/);
+    assert.match(text, /Visual Studio Code.*オン/);
+    assert.match(text, /登録したファイル.*操作/);
+  }
+  assert.equal(settingsCalls.length, 0);
+  open("https://example.com/");
+  assert.equal(settingsCalls.length, 1);
+  const [{ file, args, callback }] = settingsCalls;
+  assert.equal(file, "/usr/bin/open");
+  assert.deepEqual(args, ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]);
+  callback(new Error("open failed"));
+  assert.match(errors[0], /プライバシーとセキュリティ.*アクセシビリティ/);
+  await commands.get("timeinlay.stopCatalogRecording")();
+  open();
+  assert.equal(settingsCalls.length, 1);
+});
+
+test("WindowsではMacのアクセシビリティ操作を登録しない", async (t) => {
+  const { commands } = await openCodexTest(t, "win32");
+  assert.equal(commands.has("timeinlay.openMacAccessibility"), false);
 });
 
 test("Codexの状態通知より保存異常を優先する", async (t) => {
@@ -878,6 +923,161 @@ test("不正なCodex照会、macOSと試作への専用照会では何も送信�
   }
 });
 
+const systemApp = "/Applications/TimeInlay.app";
+const userApp = "/Users/timeinlay-test/Applications/TimeInlay.app";
+const catalogTool = (app) => posix.join(app, "Contents", "MacOS", "timeinlay-prototype");
+
+test("未接続の案内はMacではアプリ本体、Windowsでは実行ファイルを示す", () => {
+  const { viewsWelcome } = require("../package.json").contributes;
+  const guide = (os) => viewsWelcome.filter(({ view, when }) =>
+    view === "timeinlay.recording" && when === `timeinlay.catalogState == stopped && ${os}`
+  ).map(({ contents }) => contents).join("\n");
+  assert.match(guide("isMac"), /TimeInlay\.app/);
+  assert.doesNotMatch(guide("isMac"), /Contents\/MacOS|timeinlay-prototype|初回は/);
+  assert.match(guide("isWindows"), /timeinlay-prototype\.exe/);
+});
+
+/** Macにインストールしたアプリと選択操作を模し、起動したツールと保存先を記録する。 */
+async function macCatalogPicker(t, files, remembered) {
+  const commands = new Map();
+  const state = new Map();
+  if (remembered) state.set("catalogExecutable", remembered);
+  const picks = [];
+  const dialogs = [];
+  const warnings = [];
+  const children = [];
+  const watch = () => ({ dispose() {} });
+  const window = {
+    state: { focused: false },
+    tabGroups: { activeTabGroup: {}, onDidChangeTabs: watch, onDidChangeTabGroups: watch },
+    onDidChangeActiveTextEditor: watch,
+    onDidChangeWindowState: watch,
+    async showQuickPick(items) {
+      picks.push(items);
+      return items[window.choice];
+    },
+    async showOpenDialog(options) {
+      dialogs.push(options);
+      return window.file && [fileUri(window.file)];
+    },
+    showWarningMessage: (message) => warnings.push(message),
+    showErrorMessage: (message) => assert.fail(message),
+    showInformationMessage: async () => undefined,
+  };
+  const extension = loadExtension({
+    vscode: {
+      commands: { registerCommand: (id, handler) => commands.set(id, handler) },
+      env: { uiKind: 1 }, UIKind: { Desktop: 1 }, Uri: { file: fileUri }, window,
+      workspace: { getConfiguration: () => ({ get: (key) => key === "autoStart" }) },
+    },
+    "node:os": { homedir: () => "/Users/timeinlay-test" },
+    "node:path": posix,
+    "node:fs/promises": {
+      async stat(path) {
+        if (!files.has(path)) throw new Error("ファイルなし");
+        return { isFile: () => files.get(path) !== "directory" };
+      },
+      async access(path, mode) {
+        if (mode === constants.X_OK && files.get(path) === "denied") throw new Error("実行権限なし");
+      },
+    },
+    "node:child_process": {
+      spawn(path, args) {
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stdin = new PassThrough();
+        child.stdin.once("finish", () => child.emit("close", 0));
+        children.push({ path, args, child });
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      },
+    },
+  }, { platform: "darwin", ppid: 456, env: {} });
+  extension.activate({
+    subscriptions: [],
+    globalState: { get: (key) => state.get(key), update: async (key, value) => state.set(key, value) },
+  });
+  t.after(() => extension.deactivate());
+  await new Promise(setImmediate);
+  assert.equal(children.length, 0);
+  assert.equal(picks.length, 0);
+  assert.equal(dialogs.length, 0);
+  return {
+    window, picks, dialogs, warnings, children, state,
+    start: commands.get("timeinlay.startCatalogFromView"),
+    choose: commands.get("timeinlay.startCatalogRecording"),
+    stop: commands.get("timeinlay.stopCatalogRecording"),
+  };
+}
+
+test("Macでは選択したアプリの計測ツールだけを接続成功後に記憶し、別のアプリを選び直せる", async (t) => {
+  const files = new Map([[catalogTool(systemApp), "file"], [catalogTool(userApp), "file"]]);
+  const picker = await macCatalogPicker(t, files);
+  picker.window.choice = 0;
+  await picker.start();
+  assert.deepEqual(picker.picks[0].map(({ label, description }) => [label, description]), [
+    ["TimeInlay.app", systemApp], ["TimeInlay.app", userApp], ["別の場所から選ぶ…", undefined],
+  ]);
+  assert.equal(picker.dialogs.length, 0);
+  assert.equal(picker.children[0].path, catalogTool(systemApp));
+  assert.equal(picker.children[0].args[0], "record-catalog-macos");
+  assert.equal(picker.state.size, 0);
+  picker.children[0].child.stdout.write('{"kind":"sample","sequence":1}\n');
+  assert.equal(picker.state.get("catalogExecutable"), catalogTool(systemApp));
+  await picker.stop();
+
+  picker.window.choice = 1;
+  await picker.start();
+  assert.equal(picker.picks.length, 1);
+  assert.equal(picker.children[1].path, catalogTool(systemApp));
+  await picker.stop();
+  await picker.choose();
+  assert.equal(picker.picks.length, 2);
+  assert.equal(picker.children[2].path, catalogTool(userApp));
+});
+
+test("Macで候補の選択を取り消すと起動せず、別の場所にあるTimeInlay.appも直接選べる", async (t) => {
+  const other = "/Volumes/External Drive/TimeInlay.app";
+  const picker = await macCatalogPicker(t, new Map([[catalogTool(userApp), "file"], [catalogTool(other), "file"]]));
+  await picker.start();
+  assert.equal(picker.picks[0][0].description, userApp);
+  assert.equal(picker.dialogs.length, 0);
+  assert.equal(picker.children.length, 0);
+  assert.equal(picker.state.size, 0);
+
+  picker.window.choice = 1;
+  picker.window.file = other;
+  await picker.start();
+  assert.equal(picker.dialogs.length, 1);
+  assert.equal(picker.dialogs[0].canSelectFiles, true);
+  assert.equal(picker.children[0].path, catalogTool(other));
+});
+
+test("Macで実行できる候補がなければ手動選択に進み、キャンセルや不正な選択では起動しない", async (t) => {
+  const standalone = "/tmp/timeinlay-prototype";
+  const files = new Map([
+    [catalogTool(systemApp), "denied"], [catalogTool(userApp), "directory"], [standalone, "file"],
+    ["/tmp/other", "file"], ["timeinlay-prototype", "file"],
+  ]);
+  const picker = await macCatalogPicker(t, files, catalogTool(systemApp));
+  await picker.start();
+  assert.equal(picker.picks.length, 0);
+  assert.equal(picker.dialogs.length, 1);
+  assert.equal(picker.warnings.length, 0);
+  assert.equal(picker.children.length, 0);
+  for (const file of [systemApp, "/tmp/other", "timeinlay-prototype"]) {
+    const count = picker.warnings.length;
+    picker.window.file = file;
+    await picker.start();
+    assert.equal(picker.warnings.length, count + 1);
+    assert.equal(picker.children.length, 0);
+  }
+
+  picker.window.file = standalone;
+  await picker.start();
+  assert.equal(picker.children[0].path, standalone);
+});
+
 test("macOSの自動起動は本体未起動の場合だけ再試行し、終了と明示停止で打ち切る", async () => {
   const home = "/Users/timeinlay-test";
   const executable = "/tmp/timeinlay-test/timeinlay-prototype";
@@ -942,7 +1142,13 @@ test("macOSの自動起動は本体未起動の場合だけ再試行し、終了
     },
     "node:os": { homedir: () => home },
     "node:path": posix,
-    "node:fs/promises": { access: async (candidate) => assert.equal(candidate, executable) },
+    "node:fs/promises": {
+      stat: async (candidate) => ({ isFile: () => candidate === executable }),
+      access: async (candidate, mode) => {
+        assert.equal(candidate, executable);
+        assert.equal(mode, constants.X_OK);
+      },
+    },
     "node:timers/promises": {
       /** 再試行の時刻と取り消しを、実際に待たずに進める。 */
       setTimeout(ms, _value, { signal }) {

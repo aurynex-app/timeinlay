@@ -1,6 +1,7 @@
 /** VS Codeで確認したローカルファイル、Codexの作業フォルダーとウィンドウの状態を計測プロセスに通知する。 */
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
 import { access, lstat, mkdtemp, open, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, parse } from "node:path";
@@ -56,7 +57,9 @@ const observationLabels = {
   vscode_window_unconfirmed: ["表示を確認", "ステータスバーと TimeInlay の項目を表示してください。"],
   connection_error: ["確認待ち", "ローカルファイルを開いて操作してください。Windows の Codex では登録したフォルダーを1つだけ開いてください。"],
   storage_error: ["保存エラー", "TimeInlay 本体で保存状態を確認してください。"],
-  permission_denied: ["権限を確認", "TimeInlay 本体で連携手順を確認してください。"],
+  permission_denied: ["権限を確認", process.platform === "darwin"
+    ? "接続済みですが、アクセシビリティの許可がないため計測を停止しています。\nシステム設定の「アクセシビリティ」で Visual Studio Code をオンにし、登録したファイルに戻って操作してください。"
+    : "TimeInlay 本体で連携手順を確認してください。"],
   not_configured: ["未設定", "TimeInlay 本体で計測対象を登録してください。"],
   connection_lost: ["接続エラー", "TimeInlay 本体を確認してから再接続してください。"],
 };
@@ -755,8 +758,88 @@ async function startCatalogAtStartup(context: vscode.ExtensionContext): Promise<
   }
 }
 
+/** 権限不足のときに利用者が押したリンクから設定画面を開く。許可は利用者が変更する。 */
+function openMacAccessibility(): void {
+  if (activeSession?.catalogState !== "connected" || activeSession.displayHint !== "permission_denied") {
+    return;
+  }
+  execFile("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"], (error) => {
+    if (error) {
+      void vscode.window.showErrorMessage("システム設定を開けませんでした。「プライバシーとセキュリティ」→「アクセシビリティ」で Visual Studio Code をオンにしてください。");
+    }
+  });
+}
+
+/** アプリ本体から VS Code 用の計測ツールだけを取り出す。 */
+function macCatalogTool(app: string): string {
+  return join(app, "Contents", "MacOS", "timeinlay-prototype");
+}
+
+/** ディレクトリや実行権限のないファイルを候補や自動接続に使わない。 */
+async function canRunMacTool(path: string): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) {
+      return false;
+    }
+    await access(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 標準のインストール先を候補にし、選択されたアプリだけに接続する。 */
+async function selectMacCatalogTool(): Promise<string | undefined> {
+  const choices: (vscode.QuickPickItem & { executable?: string })[] = [];
+  for (const directory of ["/Applications", join(homedir(), "Applications")]) {
+    const app = join(directory, "TimeInlay.app");
+    const executable = macCatalogTool(app);
+    if (await canRunMacTool(executable)) {
+      choices.push({ label: "TimeInlay.app", description: app, executable });
+    }
+  }
+  let executable: string | undefined;
+  if (choices.length) {
+    choices.push({ label: "別の場所から選ぶ…" });
+    const choice = await vscode.window.showQuickPick(choices, {
+      placeHolder: "起動している TimeInlay.app を選んで接続",
+    });
+    if (!choice) {
+      return undefined;
+    }
+    executable = choice.executable;
+  }
+  if (!executable) {
+    const files = await vscode.window.showOpenDialog({
+      defaultUri: vscode.Uri.file("/Applications"),
+      title: "TimeInlay.app または開発用の timeinlay-prototype を選択",
+      openLabel: "TimeInlay に接続",
+      canSelectMany: false,
+      canSelectFiles: true,
+      canSelectFolders: true,
+    });
+    const file = files?.[0];
+    if (!file) {
+      return undefined;
+    }
+    if (file.scheme !== "file" || file.authority !== "" || !isAbsolute(file.fsPath)) {
+      void vscode.window.showWarningMessage("この Mac にある TimeInlay.app を選択してください。");
+      return undefined;
+    }
+    executable = basename(file.fsPath).toLowerCase().endsWith(".app") ? macCatalogTool(file.fsPath) : file.fsPath;
+  }
+  if (basename(executable) !== "timeinlay-prototype" || !await canRunMacTool(executable)) {
+    void vscode.window.showWarningMessage("計測ツールを実行できません。TimeInlay.app または開発用の timeinlay-prototype を選び直してください。");
+    return undefined;
+  }
+  return executable;
+}
+
 /** 利用者が選択した端末内の実行ファイルだけを計測に渡す。 */
 async function selectExecutable(kind: RecordingOptions["kind"]): Promise<string | undefined> {
+  if (kind === "catalog" && process.platform === "darwin") {
+    return selectMacCatalogTool();
+  }
   const executableLabel = kind === "prototype" ? "試作実行ファイル" : "計測実行ファイル";
   let defaultUri: vscode.Uri | undefined;
   const local = process.env.LOCALAPPDATA;
@@ -795,6 +878,9 @@ async function rememberedExecutable(context: vscode.ExtensionContext): Promise<s
   const executable = context.globalState.get<unknown>(catalogExecutableKey);
   if (typeof executable !== "string" || !isLocalAbsolutePath(executable)) {
     return undefined;
+  }
+  if (process.platform === "darwin") {
+    return await canRunMacTool(executable) ? executable : undefined;
   }
   try {
     await access(executable);
@@ -874,6 +960,8 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand("timeinlay.enableCodex", () => setRecordingOption("trackCodex", true)),
         vscode.commands.registerCommand("timeinlay.disableCodex", () => setRecordingOption("trackCodex", false)),
       );
+    } else {
+      context.subscriptions.push(vscode.commands.registerCommand("timeinlay.openMacAccessibility", openMacAccessibility));
     }
   }
   context.subscriptions.push(

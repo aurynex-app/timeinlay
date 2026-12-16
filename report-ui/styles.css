@@ -149,6 +149,28 @@ dd {
   width: min(100%, 35rem);
 }
 
+.mac-permission,
+.mac-tool-help {
+  margin: 0.75rem 0;
+}
+
+.mac-permission {
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: #f3f6f4;
+}
+
+.mac-permission .form-actions,
+.mac-permission .status:not(:empty),
+.mac-tool-help p:not(:empty) {
+  margin-top: 0.5rem;
+}
+
+.mac-permission button,
+.mac-tool-help button {
+  padding: 0.4rem 0.75rem;
+}
+
 .recording-source-setup button + .status,
 .recording-source-setup label + .status {
   margin-top: 0.5rem;

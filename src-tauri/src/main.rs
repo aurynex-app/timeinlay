@@ -52,6 +52,7 @@ fn main() -> ExitCode {
             recording_status::get_recording_status,
             recording_status::get_recording_generation,
             integrations::get_recording_setup,
+            integrations::open_macos_setup,
             integrations::register_chrome_host,
             integrations::start_terminal_recorder,
             integrations::stop_terminal_recorder,

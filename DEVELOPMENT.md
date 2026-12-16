@@ -90,7 +90,7 @@ make -f Makefile.mac debug CODE='"/Applications/Visual Studio Code.app/Contents/
 | 画面の型・静的検査 | `make -f Makefile.mac report-check` | `nmake /f Makefile.windows report-check` |
 | 画面のカレンダー | `npm --prefix report-ui test` | `npm.cmd --prefix report-ui test` |
 
-`check` は Rust のフォーマット検査・Clippy・テストと、両拡張の型検査、Chrome 拡張のテストを行います。Windows では VS Code 拡張の切り替え通知テストも実行します。
+`check` は Rust のフォーマット検査・Clippy・テストと、両拡張の型検査とテストを行います。VS Code 拡張では Mac のアプリ選択も検証します。Windows 固有の実機テストは Windows で実行します。
 
 画面と Tauri 側は `report-check` で別に検査します。初めてカレンダーのテストを実行するときは、先に `report-check` または `report-build` を実行し、画面の依存パッケージをインストールしてください。
 
@@ -105,7 +105,7 @@ make -f Makefile.mac debug CODE='"/Applications/Visual Studio Code.app/Contents/
 | 無操作の判定 | `cargo test --locked --lib input_activity` |
 | 集計と CSV | `cargo test --locked --lib report` |
 | Windows の試作用パス照合 | `cargo test --locked windows_paths::tests` |
-| Windows の VS Code 拡張の切り替え通知 | `npm.cmd --prefix extensions/vscode run test:windows` |
+| VS Code 拡張の接続先選択と切り替え通知 | `npm --prefix extensions/vscode test` |
 
 **復旧試験**では専用の DB と子プロセスを使い、強制終了前の最終保存時刻までの区間が元の ID で一度だけ確定することを確認します。
 
@@ -134,9 +134,13 @@ cargo run --locked -- list "<通知に表示されたDBのパス>"
 ### 本体に登録したプロジェクトを使う試験
 
 1. `report` で本体を起動します。「プロジェクト・計測対象」で試験用ファイルの絶対パスか親フォルダーを登録し、自動計測をオンにします。
-2. 別のターミナルで `debug` を実行します。macOS では「アクセシビリティ」で `target/debug/timeinlay-chrome-macos-observer` を許可します。
-3. 開発用 VS Code で `TimeInlay: プロジェクトの計測を開始` を実行し、`target/debug/timeinlay-prototype`（Windows は拡張子 `.exe`）を選びます。
-4. 登録したファイルを前面にして操作したあと、`TimeInlay: プロジェクトの計測を終了` を実行し、本体の「記録」を確認します。
+2. 別のターミナルで `debug` を実行します。macOS では「アクセシビリティ」で Visual Studio Code を許可します。VS Code から起動した観測ツールの `AXIsProcessTrusted()` は、macOS が許可先と判定した `com.microsoft.VSCode` の状態を返します。
+3. 開発用 VS Code で `TimeInlay: プロジェクトの計測を開始` を実行し、`target/debug/timeinlay-prototype`（Windows は拡張子 `.exe`）を選びます。Mac でインストール済みのアプリが候補に出たときは「別の場所から選ぶ…」から開発用のファイルを指定します。
+4. 登録したファイルを前面にし、1 秒ほど待ってからエディター内でカーソルを何度か移動します。5 秒ほど操作してから `TimeInlay: プロジェクトの計測を終了` を実行し、本体の「記録」で計測元が VS Code の確定記録を確認します。
+
+Mac の動作確認では、ファイルを開いたまま VS Code のサイドバーにフォーカスを移し、エディターを離れた後の時間が加算されないことも確認します。次にエディターへ戻り、入力を再開して別の区間が記録されるか確認してください。
+
+「接続済み」のまま記録が作られないときは、[観測ツール](tools/macos-chrome-observation/main.swift) のエディターから `AXWebArea` までの深さとステータスバーの探索範囲を調べます。VS Code 1.150.0 の試験では 25 階層、作業画面の探索に 116 要素が必要でした。次に、画面ロックの確認を含む 1 回の照会が [Rust 側の応答期限](src/macos_observer.rs) に収まるかを確認します。診断には要素の件数や処理時間を使い、文書の内容や入力文字は記録しません。
 
 `list-catalog-records` はプロジェクト用 DB を読み取り専用で開き、確定した記録 ID、プロジェクト ID、計測元、開始・終了時刻（UTC ミリ秒）を表示します。
 
