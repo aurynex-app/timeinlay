@@ -1,0 +1,22 @@
+name: 機能の提案
+description: 新しい連携や、既存の機能・操作手順の改善を提案する場合
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **この提案は公開されます。** 架空の名前やデータを使い、個人情報や業務上の情報を含めないでください。
+        脆弱性の詳細はリポジトリの `SECURITY.md` に沿って非公開でお知らせください。
+  - type: textarea
+    id: situation
+    attributes:
+      label: どのような作業で困っていますか？
+      description: 普段の操作と、その中で手間がかかる箇所を教えてください。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: どのように改善されると便利ですか？
+      description: 希望する操作や結果を書いてください。特定の OS やアプリに関する場合は、その名前も添えてください。
+    validations:
+      required: true

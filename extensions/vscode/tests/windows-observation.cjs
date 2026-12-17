@@ -581,7 +581,7 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
       return this.codex;
     },
   };
-  const folder = { uri: fileUri("c:\\開発\\試験プロジェクト") };
+  const folder = { uri: fileUri(platform === "darwin" ? "/開発/試験 プロジェクト" : "c:\\開発\\試験プロジェクト") };
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new Writable({
@@ -663,9 +663,9 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
       execFile(file, args, callback) {
         settingsCalls.push({ file, args, callback });
       },
-      /** Windows の通常計測だけが Codex の状態通知を受け入れる。 */
+      /** 両OSともプロジェクト計測だけがCodexの照会と状態通知を受け入れる。 */
       spawn(_command, _args, options) {
-        const flag = platform === "win32" && !prototype ? "1" : undefined;
+        const flag = prototype ? undefined : "1";
         assert.equal(options.env?.TIMEINLAY_VSCODE_CODEX_STATUS, flag);
         assert.equal(options.env?.TIMEINLAY_VSCODE_CODEX, flag);
         queueMicrotask(() => child.emit("spawn"));
@@ -684,8 +684,27 @@ async function openCodexTest(t, platform = "win32", prototype = false) {
   return { child, sent, commands, env, window, workspace, extensions, folder, events, errors, marker, hints, health, settingsCalls };
 }
 
-test("Codexの計測・生成待ち・操作待ち・確認待ちをネイティブの通知で表示する", async (t) => {
-  const { child, sent, workspace, events, marker, hints, errors } = await openCodexTest(t);
+/** 同じ照会・状態通知の手順を、各OSのパスと子プロセスで検証する。 */
+function testCodexOnDesktop(name, run) {
+  for (const platform of ["win32", "darwin"]) {
+    test(name + " (" + platform + ")", async (t) => run(await openCodexTest(t, platform), platform));
+  }
+}
+
+test("時計パネルでMac・WindowsともにCodexの計測を端末ごとに選択でき、初期設定はオフ", () => {
+  const { viewsWelcome, configuration } = require("../package.json").contributes;
+  const setting = configuration.properties["timeinlay.trackCodex"];
+  assert.equal(setting.default, false);
+  assert.equal(setting.scope, "machine");
+  for (const [command, condition] of [["enableCodex", "!"], ["disableCodex", ""]]) {
+    const guide = viewsWelcome.find((item) => item.contents.includes("(command:timeinlay." + command + ")"));
+    assert.equal(guide.view, "timeinlay.recording");
+    assert.equal(guide.when, "(isWindows || isMac) && " + condition + "config.timeinlay.trackCodex");
+  }
+});
+
+testCodexOnDesktop("Codexの計測・生成待ち・操作待ち・確認待ちをネイティブの通知で表示する", (session) => {
+  const { child, sent, workspace, events, marker, hints, errors } = session;
   workspace.trackCodex = true;
   const manifest = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8"));
   child.stdout.write('{"kind":"codex_status","state":"recording"}\n');
@@ -717,8 +736,8 @@ test("Codexの計測・生成待ち・操作待ち・確認待ちをネイティ
   assert.deepEqual(errors, []);
 });
 
-test("前面で確認済みのCodexに限り、背面のファイル切替で生成を中断しない", async (t) => {
-  const { child, sent, workspace, window, events, marker, hints, commands } = await openCodexTest(t);
+testCodexOnDesktop("前面で確認済みのCodexに限り、背面のファイル切替で生成を中断しない", async (session) => {
+  const { child, sent, workspace, window, events, marker, hints, commands } = session;
   workspace.trackCodex = true;
   const status = '{"kind":"codex_status","state":"generating"}\n';
   const request = '{"kind":"codex_workspace","sequence":1}\n';
@@ -822,8 +841,8 @@ test("WindowsではMacのアクセシビリティ操作を登録しない", asyn
   assert.equal(commands.has("timeinlay.openMacAccessibility"), false);
 });
 
-test("Codexの状態通知より保存異常を優先する", async (t) => {
-  const { child, workspace, marker, hints, health } = await openCodexTest(t);
+testCodexOnDesktop("Codexの状態通知より保存異常を優先する", async (session) => {
+  const { child, workspace, marker, hints, health } = session;
   workspace.trackCodex = true;
   health.name = "storage_error";
   const message = '{"kind":"codex_workspace","sequence":1}\n{"kind":"codex_status","state":"recording"}\n';
@@ -836,7 +855,7 @@ test("Codexの状態通知より保存異常を優先する", async (t) => {
 
 test("不正なCodex状態通知や非対応の接続では表示も応答もせずに接続を閉じる", async (t) => {
   for (const [platform, prototype, fields] of [
-    ["darwin", false, { state: "recording" }], ["win32", true, { state: "ready" }],
+    ["darwin", false, { state: "recording", path: "/tmp" }], ["win32", true, { state: "ready" }],
     ["win32", false, {}], ["win32", false, { state: "unknown" }], ["win32", false, { state: null }],
     ["win32", false, { state: "recording", path: "C:\\Trial" }], ["win32", false, { state: ["ready"] }],
     ["win32", false, { state: "toString" }], ["win32", false, { state: "inactive", sequence: 1 }],
@@ -849,8 +868,8 @@ test("不正なCodex状態通知や非対応の接続では表示も応答もせ
   }
 });
 
-test("Codexは設定オンのときだけ単一フォルダーを返し、変更は再接続なしで失効させる", async (t) => {
-  const { child, sent, commands, workspace, folder, events, errors } = await openCodexTest(t);
+testCodexOnDesktop("Codexは設定オンのときだけ単一フォルダーを返し、変更は再接続なしで失効させる", async (session, platform) => {
+  const { child, sent, commands, workspace, folder, events, errors } = session;
   child.stdout.write('{"kind":"codex_workspace","sequ');
   assert.deepEqual(sent, []);
   child.stdout.write('ence":1}\n');
@@ -858,7 +877,7 @@ test("Codexは設定オンのときだけ単一フォルダーを返し、変更
   await commands.get("timeinlay.enableCodex")();
   events.emit("configuration", { affectsConfiguration: (name) => name === "timeinlay.autoStart" });
   child.stdout.write('{"kind":"codex_workspace","sequence":2}\n');
-  const second = { uri: fileUri("D:\\Trial\\Other") };
+  const second = { uri: fileUri(platform === "darwin" ? "/tmp/別のフォルダー:案件" : "D:\\Trial\\Other") };
   workspace.workspaceFolders = [second];
   events.emit("folders");
   child.stdout.write('{"kind":"codex_workspace","sequence":3}\n');
@@ -872,8 +891,8 @@ test("Codexは設定オンのときだけ単一フォルダーを返し、変更
   assert.deepEqual(errors, []);
 });
 
-test("Codexを確認できないときは背面エディターや別のフォルダーを代用しない", async (t) => {
-  const { child, env, window, workspace, extensions, folder, sent, errors } = await openCodexTest(t);
+testCodexOnDesktop("Codexを確認できないときは背面エディターや別のフォルダーを代用しない", (session, platform) => {
+  const { child, env, window, workspace, extensions, folder, sent, errors } = session;
   workspace.trackCodex = true;
   let sequence = 0;
   /** 応答に識別できなかった作業の情報が含まれないことを確認する。 */
@@ -900,17 +919,20 @@ test("Codexを確認できないときは背面エディターや別のフォル
     workspace.workspaceFolders = folders;
     unavailable();
   }
-  for (const path of ["", "trial", "\\trial", "C:trial", "\\\\server\\trial", "\\\\?\\C:\\trial",
-    "C:\\trial\\..\\other", "C:\\trial\0", "C:\\trial:stream"]) {
+  const invalidPaths = platform === "darwin"
+    ? ["", "trial", "C:\\trial", "//host/trial", "/tmp//trial", "/tmp/../trial", "/tmp/./trial", "/tmp/trial/", "/tmp/trial\0"]
+    : ["", "trial", "\\trial", "C:trial", "\\\\server\\trial", "\\\\?\\C:\\trial",
+      "C:\\trial\\..\\other", "C:\\trial\0", "C:\\trial:stream"];
+  for (const path of invalidPaths) {
     workspace.workspaceFolders = [{ uri: fileUri(path) }];
     unavailable();
   }
   assert.deepEqual(errors, []);
 });
 
-test("不正なCodex照会、macOSと試作への専用照会では何も送信せず接続を閉じる", async (t) => {
+test("不正なCodex照会と試作への専用照会では何も送信せず接続を閉じる", async (t) => {
   for (const [platform, prototype, request] of [
-    ["darwin", false, { sequence: 1 }], ["win32", true, { sequence: 1 }],
+    ["darwin", false, { sequence: 1, path: "/tmp" }], ["win32", true, { sequence: 1 }],
     ["win32", false, {}], ["win32", false, { sequence: "1" }], ["win32", false, { sequence: 0 }],
     ["win32", false, { sequence: 1.5 }], ["win32", false, { sequence: Number.MAX_SAFE_INTEGER + 1 }],
     ["win32", false, { sequence: 1, path: "C:\\Trial" }],
@@ -1167,7 +1189,7 @@ test("macOSの自動起動は本体未起動の場合だけ再試行し、終了
         assert.ok(marker);
         assert.deepEqual(args, ["record-catalog-macos", database, "456", marker.id.split(".")[1], "--wait-for-desktop"]);
         assert.deepEqual(options.stdio, ["pipe", "pipe", "ignore"]);
-        assert.equal(options.env, undefined);
+        assert.deepEqual(options.env, { TIMEINLAY_VSCODE_CODEX: "1", TIMEINLAY_VSCODE_CODEX_STATUS: "1" });
         const child = new EventEmitter();
         child.marker = marker;
         child.stdout = new PassThrough();
@@ -1184,8 +1206,8 @@ test("macOSの自動起動は本体未起動の場合だけ再試行し、終了
   const extension = loadExtension(modules, { platform: "darwin", ppid: 456, env: {} });
   const context = { subscriptions: [], globalState: { get: () => executable } };
   extension.activate(context);
-  assert.equal(commands.has("timeinlay.enableCodex"), false);
-  assert.equal(commands.has("timeinlay.disableCodex"), false);
+  assert.equal(commands.has("timeinlay.enableCodex"), true);
+  assert.equal(commands.has("timeinlay.disableCodex"), true);
   assert.equal(opened.length, 0);
   await extension.deactivate();
 

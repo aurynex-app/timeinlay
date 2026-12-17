@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use timeinlay_prototype::recording_status::CatalogRecorderHealth;
 
+pub(super) use super::observer_protocol::CodexSurface;
 use super::observer_protocol::{Blocked, Event, MacInputSample, read_event, write_request};
 use super::window_input::WindowInput;
 
@@ -61,6 +62,8 @@ pub(super) struct MacObserver {
     app_pid: u32,
     parent_pid: u32,
     catalog: bool,
+    allow_codex: bool,
+    codex: Option<CodexSurface>,
     health: Option<CatalogRecorderHealth>,
     revision: Arc<AtomicU64>,
     disconnected: Arc<AtomicBool>,
@@ -87,7 +90,11 @@ impl MacObserver {
         let executable = env::current_exe()
             .map_err(|_| "計測用の実行ファイルの場所を確認できませんでした。")?
             .with_file_name(OBSERVER_NAME);
+        let allow_codex = target.window_key.is_some()
+            && target.bundle == "com.microsoft.VSCode"
+            && env::var_os("TIMEINLAY_VSCODE_CODEX").as_deref() == Some(std::ffi::OsStr::new("1"));
         let mut helper = Command::new(executable)
+            .env("TIMEINLAY_VSCODE_CODEX", if allow_codex { "1" } else { "0" })
             .arg(app_pid.to_string())
             .arg(target.bundle)
             .arg(parent_pid.to_string())
@@ -153,6 +160,8 @@ impl MacObserver {
                 app_pid,
                 parent_pid,
                 catalog: false,
+                allow_codex,
+                codex: None,
                 health: None,
                 revision,
                 disconnected,
@@ -195,8 +204,14 @@ impl MacObserver {
         self.revision.load(Ordering::SeqCst)
     }
 
+    /// 直前に受理した標本だけに属する状態。次の照会が始まると破棄する。
+    pub(super) fn codex(&self) -> Option<CodexSurface> {
+        self.codex
+    }
+
     /// 現在の照会番号、起動元、通知世代を満たすOS観測だけを採用する。
     pub(super) fn sample(&mut self) -> Result<Option<WindowInput>, &'static str> {
+        self.codex = None;
         self.check_connection()?;
         self.health = None;
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
@@ -226,15 +241,24 @@ impl MacObserver {
                     });
                     let received_uptime_ms = uptime_ms();
                     let received_at = Instant::now();
-                    return Ok(observation
-                        .filter(|sample| sample.window_id == self.app_pid as usize)
-                        .and_then(|sample| {
-                            sample.into_window_input(
-                                requested_uptime_ms,
-                                received_uptime_ms,
-                                received_at,
-                            )
-                        }));
+                    let Some(sample) = observation.filter(|s| s.window_id == self.app_pid as usize)
+                    else {
+                        return Ok(None);
+                    };
+                    let input = sample.into_window_input(
+                        requested_uptime_ms,
+                        received_uptime_ms,
+                        received_at,
+                    );
+                    if input.is_some() {
+                        self.codex = sample.codex;
+                    }
+                    // Chrome や従来の接続で Codex を通常の操作として扱わない。
+                    if self.codex().is_some() && !(self.allow_codex && self.catalog) {
+                        self.codex = None;
+                        return Ok(None);
+                    }
+                    return Ok(input);
                 }
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => return Ok(None),

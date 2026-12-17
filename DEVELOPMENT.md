@@ -73,12 +73,30 @@ make -f Makefile.mac debug CODE='"/Applications/Visual Studio Code.app/Contents/
 
 [macOS の設定](src-tauri/tauri.release-macos.json)上の最低バージョンは 11.0 です。サポート範囲は実機で確認します。[Tauriの同梱バイナリ](https://v2.tauri.app/develop/sidecar/)
 
+### 第三者のライセンスと配布時の確認事項
+
+`release` は [TimeInlay の MIT ライセンス](LICENSE)を本体と両拡張に同梱します。本体と計測ツールの Rust 依存関係は、対象 OS・CPU と 2 つの `Cargo.lock` に合わせて[配布用の権利表示を生成](tools/release/third-party-notices.mjs)します。
+
+| 配布物 | ライセンスの場所 |
+|---|---|
+| macOS | `TimeInlay.app/Contents/Resources/licenses/` |
+| Windows | インストール先の `licenses` フォルダー |
+| VS Code | VSIX 内の `extension/LICENSE.txt` |
+| Chrome | ZIP 内の `LICENSE.txt` |
+
+本体には `TimeInlay-MIT.txt` と `THIRD_PARTY_NOTICES.txt` が入ります。Windows 版には [NSIS テンプレート](src-tauri/windows/installer.nsi)の[著作権表示とライセンス](src-tauri/windows/LICENSE-TAURI-MIT)も `TAURI-NSIS-MIT.txt` として同梱します。
+
+- 依存関係の更新時は、生成された `target/release-sidecars/THIRD_PARTY_NOTICES.txt` のバージョン、出典、許諾文を確認してください。原文がパッケージに含まれない場合は、[補足のライセンスと出典](tools/release/licenses/README.md)と生成処理を確認します。
+- MPL 2.0 の依存ライブラリには、その版のソースを入手できる URL を掲載しています。ライブラリ自体に変更を加えた場合は、変更後のソースの提供方法も確認してください。[Mozilla の配布に関する FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)
+- 拡張機能や画面に外部のコード、フォント、画像などを新たに同梱するときは、個別に利用条件と必要な権利表示を確認してください。macOS 版の外部配布前には [objc2 の Apple SDK に関する注記](tools/release/licenses/objc2.txt)も確認してください。
+
 ### 署名と公開
 
 - ローカルでは macOS はアドホック署名、Windows は署名なしで作成します。
 - 公開版では macOS の Developer ID 署名と公証、Windows のコード署名を行う方針です。`TIMEINLAY_SIGNING_CONFIG` に [Tauriの署名設定](https://v2.tauri.app/reference/config/#bundleconfig)を含む追加設定ファイルを指定します。
 - Windows で署名を指定すると、今回生成した NSIS インストーラーの埋め込み署名を Authenticode で検証します。有効な署名を確認した場合のみ成功します。
 - 公証と公開は別工程です。初版では本体と両拡張を同じ GitHub Release にまとめる方針です。
+- 公開前に、ソースと配布物に実際の作業記録、認証情報、署名用の秘密鍵、開発者のホームディレクトリ名が残っていないことを確認します。配布ビルドでは Rust が埋め込むソースパスの一部を `/build/` 以下の表記に置き換えます。
 
 導入方法は [README](README.md)、拡張の配布形式は [VS CodeのVSIX導入](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix) · [Chromeの展開済み拡張導入](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked) を参照してください。
 
@@ -89,6 +107,7 @@ make -f Makefile.mac debug CODE='"/Applications/Visual Studio Code.app/Contents/
 | フォーマット・静的検査・テスト | `make -f Makefile.mac check` | `nmake /f Makefile.windows check` |
 | 画面の型・静的検査 | `make -f Makefile.mac report-check` | `nmake /f Makefile.windows report-check` |
 | 画面のカレンダー | `npm --prefix report-ui test` | `npm.cmd --prefix report-ui test` |
+| 配布用の権利表示の生成 | `node --test tools/release/third-party-notices.test.mjs` | `node --test tools/release/third-party-notices.test.mjs` |
 
 `check` は Rust のフォーマット検査・Clippy・テストと、両拡張の型検査とテストを行います。VS Code 拡張では Mac のアプリ選択も検証します。Windows 固有の実機テストは Windows で実行します。
 
@@ -156,11 +175,20 @@ Windows PowerShell で実行する場合
 .\target\debug\timeinlay-prototype.exe list-catalog-records (Join-Path $env:LOCALAPPDATA 'com.timeinlay.report\timeinlay.sqlite3')
 ```
 
+### VS Code 内の Codex を使う試験
+
+Mac の配布版は本体と TimeInlay 拡張の両方に 0.1.4 以上を使います。旧版から更新したら両アプリを再起動します。開発時は上のプロジェクト計測に接続し、[Codex の計測手順](README.md#codex-の入力と生成待ちを計測する)に沿って次の点を確認します。
+
+1. 試験用に登録したローカルフォルダーを 1 つだけ開き、初期設定の `timeinlay.trackCodex` がオフのままでは Codex の操作が記録されないことを確認します。
+2. 時計パネルで計測をオンにします。Codex の入力欄で新しく操作すると、送信前でもステータスバーが「Codex 計測中」になり、前面で生成中は「生成待ちを計測中」になります。生成中は通常の無操作時間を超えても区間が続くことを確認します。
+3. 別アプリへ切り替えた時点で計測が止まり、元の区間が VS Code の作業として確定することを確認します。対象は作業フォルダーです。背面のファイル、指示や回答の本文が対象に含まれないことも確認します。
+4. 再接続せずに計測をオフにし、登録ファイルの編集は引き続き計測できることを確認します。複数フォルダー、リモート接続、別のチャット、Codex 単独版は Codex の計測対象外です。
+
 ### フォーカスと対象の判定
 
-- 複数ウィンドウでは各ウィンドウから計測に接続します。ステータスバーの TimeInlay 項目と入力フォーカスのあるエディターが前面の同じウィンドウにある場合に計測します。
+- 複数ウィンドウでは各ウィンドウから計測に接続します。ステータスバーの TimeInlay 項目と操作中のエディターまたは Codex が前面の同じウィンドウにある場合に計測します。
 - Windowsでは確認できた固定ドライブの通常ファイルを扱い、ドライブ文字の大小だけを同じものとして比較します。[VS Codeのファイルパス仕様](https://code.visualstudio.com/api/references/vscode-api#Uri)
-- 対象の確認が途切れた場合は最後に確認できた時刻で閉じます。同じ対象で無操作を確認した場合は、最終操作から無操作の閾値（初期値5秒）までを計測します。確定済みの所属と対象は、プロジェクトやルールを編集しても更新しません。
+- 対象の確認が途切れた場合は最後に確認できた時刻で閉じます。前面の Codex で生成を待っている間を除き、同じ対象で無操作を確認した場合は、最終操作から無操作の閾値（初期値5秒）までを計測します。確定済みの所属と対象は、プロジェクトやルールを編集しても更新しません。
 - VS Codeの設定で `timeinlay.autoStart` を有効にすると、次のVS Code起動時に保存済みの計測ツールで接続を試みます。
 
 前面のエディターで TimeInlay の項目を照合できないと、計測状態にステータスバーの案内が出ます。TimeInlayへ画面を切り替えても確認できます。

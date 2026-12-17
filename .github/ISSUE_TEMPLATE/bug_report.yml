@@ -1,0 +1,52 @@
+name: 不具合の報告
+description: 計測や連携、集計などで期待した動作にならなかった場合
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **この報告は公開されます。** 実際のファイルパス、Google 文書の URL や ID、認証情報、作業記録、データベース、未加工のログや画面写真は載せないでください。
+        脆弱性の詳細はリポジトリの `SECURITY.md` に沿って非公開でお知らせください。
+  - type: input
+    id: environment
+    attributes:
+      label: 利用環境
+      description: OS と TimeInlay のバージョンを、分かる範囲で記載してください。連携に関する場合はアプリや拡張機能のバージョンも役立ちます。
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 関係する機能
+      multiple: true
+      options:
+        - インストール・起動
+        - プロジェクト・計測対象
+        - VS Code
+        - Chrome
+        - ターミナル
+        - 記録・集計・CSV
+        - その他
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      description: 試験用の名前を使い、問題が起きるまでの操作を順に書いてください。
+      placeholder: |
+        1. 試験用フォルダーを「VS Code のフォルダー」として登録する
+        2. VS Code の時計アイコンから接続する
+        3. フォルダー内のファイルを開き、エディターで 10 秒ほど編集する
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待した動作
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 実際の動作
+      description: 計測の問題なら、TimeInlay 本体や拡張機能に表示された状態も教えてください。
+    validations:
+      required: true

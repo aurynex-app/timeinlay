@@ -8,6 +8,8 @@
       "../target/release-sidecars/timeinlay-windows-observation"
     ],
     "resources": {
+      "../LICENSE": "licenses/TimeInlay-MIT.txt",
+      "../target/release-sidecars/THIRD_PARTY_NOTICES.txt": "licenses/THIRD_PARTY_NOTICES.txt",
       "../target/release-sidecars/connect-catalog.ps1": "connect-catalog.ps1",
       "windows/LICENSE-TAURI-MIT": "licenses/TAURI-NSIS-MIT.txt"
     },

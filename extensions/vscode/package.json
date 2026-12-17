@@ -5,6 +5,7 @@
   "publisher": "timeinlay",
   "version": "0.0.1",
   "private": true,
+  "license": "MIT",
   "engines": {
     "vscode": "^1.100.0"
   },
@@ -92,7 +93,7 @@
       },
       {
         "view": "timeinlay.recording",
-        "contents": "接続済み・計測停止中\nアクセシビリティの許可が必要です。\n[アクセシビリティを開く](command:timeinlay.openMacAccessibility)\n「Visual Studio Code」をオンにしてください。一覧にない場合は「＋」から追加します。\nVS Code に戻り、登録したファイルか、登録フォルダー内のファイルをエディターで操作してください。",
+        "contents": "接続済み・計測停止中\nアクセシビリティの許可が必要です。\n[アクセシビリティを開く](command:timeinlay.openMacAccessibility)\n「Visual Studio Code」をオンにしてください。一覧にない場合は「＋」から追加します。\nVS Code に戻り、登録したファイルをエディターで操作してください。Codex の計測をオンにしている場合は、登録フォルダーを開いたウィンドウでチャットを操作してください。",
         "when": "isMac && timeinlay.catalogHint == permission_denied"
       },
       {
@@ -113,17 +114,17 @@
       {
         "view": "timeinlay.recording",
         "contents": "Codex の計測はオフです。\n[Codex の計測をオンにする](command:timeinlay.enableCodex)",
-        "when": "isWindows && !config.timeinlay.trackCodex"
+        "when": "(isWindows || isMac) && !config.timeinlay.trackCodex"
       },
       {
         "view": "timeinlay.recording",
         "contents": "Codex の計測はオンです。\n[Codex の計測をオフにする](command:timeinlay.disableCodex)",
-        "when": "isWindows && config.timeinlay.trackCodex"
+        "when": "(isWindows || isMac) && config.timeinlay.trackCodex"
       },
       {
         "view": "timeinlay.recording",
-        "contents": "登録したフォルダーを1つだけ開くと、前面の Codex チャットでの指示入力と生成待ちをそのプロジェクトに加えます。実際の計測状態は下部の TimeInlay に表示されます。",
-        "when": "isWindows"
+        "contents": "「VS Code のフォルダー」に登録したフォルダーを1つだけ開いてください。計測をオンにすると、前面の Codex チャットでの指示入力と生成待ちをそのプロジェクトに加えます。計測状態は下部の TimeInlay に表示されます。",
+        "when": "isWindows || isMac"
       },
       {
         "view": "timeinlay.recording",
@@ -154,7 +155,7 @@
           "type": "boolean",
           "scope": "machine",
           "default": false,
-          "description": "Windows で登録したローカルフォルダーを1つだけ開いているとき、前面の Codex チャットでの操作と生成待ちをそのプロジェクトの作業時間に含めます。"
+          "description": "macOS・Windows で登録済みのローカルフォルダーを1つだけ開いているとき、前面の Codex チャットでの操作と生成待ちをそのプロジェクトの作業時間に含めます。"
         }
       }
     },

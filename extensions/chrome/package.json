@@ -2,6 +2,7 @@
   "name": "timeinlay-chrome-observation",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",

@@ -1,6 +1,6 @@
 {
   "productName": "TimeInlay",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.timeinlay.report",
   "build": {
     "frontendDist": "../report-ui/dist"

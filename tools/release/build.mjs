@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import {
   copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zipSync } from "fflate";
@@ -38,6 +39,20 @@ function hostTarget(platform) {
   return target;
 }
 
+/** 配布するバイナリのエラー位置に開発者のホームやソースの絶対パスを残さない。 */
+function releaseRustFlags(env) {
+  const flags = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? (env.RUSTFLAGS ?? "").split(" ");
+  // rustc は後の一致を優先するため、個別のディレクトリをホームより後に指定する。
+  for (const [path, replacement] of [
+    [homedir(), "/build/home"],
+    [resolve(env.CARGO_HOME || join(homedir(), ".cargo")), "/build/cargo"],
+    [root, "/build/timeinlay"],
+  ]) {
+    flags.push("--remap-path-prefix=" + path + "=" + replacement);
+  }
+  return flags.filter(Boolean).join("\x1f");
+}
+
 /** RustとSwiftの計測ツールをネイティブ向けにビルドし、Tauriへ渡す名前で揃える。 */
 function buildDesktop() {
   const platform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : null;
@@ -52,6 +67,7 @@ function buildDesktop() {
   const rust = ["timeinlay-prototype", "timeinlay-chrome-host",
     platform === "windows" ? "timeinlay-windows-observation" : "timeinlay-macos-terminal"];
   const env = { ...process.env, CARGO_TARGET_DIR: targetDirectory };
+  env.CARGO_ENCODED_RUSTFLAGS = releaseRustFlags(env);
   if (minimumMacOS) {
     env.MACOSX_DEPLOYMENT_TARGET = minimumMacOS;
   }
@@ -62,6 +78,7 @@ function buildDesktop() {
 
   const observers = platform === "macos" ? ["timeinlay-chrome-macos-observer", "timeinlay-terminal-macos-observer"] : [];
   mkdirSync(sidecars, { recursive: true });
+  run(process.execPath, [join(toolDirectory, "third-party-notices.mjs"), target], { env });
   if (platform === "macos") {
     const architecture = target.startsWith("aarch64-") ? "arm64" : "x86_64";
     run("make", [
@@ -161,7 +178,8 @@ function packageExtensions(output, staging) {
   const viewIcon = "media/clock.svg";
   mkdirSync(dirname(join(stage, viewIcon)), { recursive: true });
   copyFileSync(join(vscode, viewIcon), join(stage, viewIcon));
-  extension.files = ["README.md", viewIcon, ...compiled.map((name) => `out/${name}`)];
+  copyFileSync(join(root, "LICENSE"), join(stage, "LICENSE"));
+  extension.files = ["README.md", "LICENSE", viewIcon, ...compiled.map((name) => `out/${name}`)];
   writeFileSync(join(stage, "package.json"), JSON.stringify(extension, null, 2));
   writeFileSync(join(stage, "README.md"),
     "# TimeInlay\n\nVS Codeの作業をTimeInlayのプロジェクトへ記録します。\n\n" +
@@ -170,10 +188,11 @@ function packageExtensions(output, staging) {
     "2. VS Code 左側の時計か下部の「TimeInlay」をクリックし、「接続する」を押します。\n" +
     "3. 選択画面が開いたら、Mac では TimeInlay.app を選びます。候補にない場合は「別の場所から選ぶ…」からアプリ本体を指定します。Windows ではインストール先の timeinlay-prototype.exe を選びます。\n" +
     "4. 「接続済み」になったら、登録したフォルダー内のファイルをエディターで操作します。\n\n" +
-    "Windows 11でCodexの操作と生成待ちを含めるには、登録したフォルダーを1つだけ開き、時計パネルで「Codex の計測をオンにする」を押します。チャットで操作を開始し、生成中はそのチャットを前面にしておきます。\n\n" +
+    "VS Code 内の Codex の計測は初期設定でオフです。Mac では TimeInlay 本体と拡張の両方に 0.1.4 以上が必要です。旧版から更新したら本体と VS Code を再起動してください。\n\n" +
+    "登録したローカルフォルダーを1つだけ開き、時計パネルで「Codex の計測をオンにする」を押します。入力欄で新しく操作し、ステータスバーの「Codex 計測中」を確認します。前面で生成中の間は無操作でも計測が続きます。指示や回答の本文は保存しません。\n\n" +
     "パネルから次回起動時の自動接続を設定できます。今の接続を終了するときは「接続を解除」を押します。\n");
   run(process.execPath, [
-    vsce, "package", "--no-dependencies", "--allow-missing-repository", "--skip-license",
+    vsce, "package", "--no-dependencies", "--allow-missing-repository",
     "--out", join(output, `TimeInlay-VSCode-${version}.vsix`),
   ], { cwd: stage });
 
@@ -187,6 +206,7 @@ function packageExtensions(output, staging) {
   const archive = Object.fromEntries(chromeFiles.map((name) => [name, readFileSync(join(chromeOutput, name))]));
   archive["manifest.json"] = Buffer.from(JSON.stringify(chromeManifest, null, 2));
   archive["icon.png"] = readFileSync(join(root, "src-tauri", "icons", "icon.png"));
+  archive["LICENSE.txt"] = readFileSync(join(root, "LICENSE"));
   writeFileSync(join(output, `TimeInlay-Chrome-${version}.zip`), zipSync(archive));
   console.log(`拡張の配布物の保存先 ${output}`);
 }

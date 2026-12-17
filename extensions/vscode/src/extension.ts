@@ -23,7 +23,7 @@ type NoTarget = { kind: "outside" } | { kind: "unavailable" };
 /** 通常のファイル照会には前面のファイルだけを返す。 */
 type Observation = { kind: "file"; path: string } | NoTarget;
 
-/** Windows側でCodexを確認した専用の照会に限り、開いているフォルダーを返す。 */
+/** OS側でCodexを確認した専用の照会に限り、開いているフォルダーを返す。 */
 type CodexObservation = { kind: "workspace"; path: string } | NoTarget;
 
 /** 旧来の試験用計測と、アプリの登録済み案件を使う計測の区別。 */
@@ -55,7 +55,7 @@ const observationLabels = {
   locked: ["ロック中", "ロック解除後に計測対象を操作してください。"],
   sleeping: ["スリープ中", "復帰後に計測対象を操作してください。"],
   vscode_window_unconfirmed: ["表示を確認", "ステータスバーと TimeInlay の項目を表示してください。"],
-  connection_error: ["確認待ち", "ローカルファイルを開いて操作してください。Windows の Codex では登録したフォルダーを1つだけ開いてください。"],
+  connection_error: ["確認待ち", "ローカルファイルを開いて操作してください。Codex では登録したフォルダーを1つだけ開いてください。"],
   storage_error: ["保存エラー", "TimeInlay 本体で保存状態を確認してください。"],
   permission_denied: ["権限を確認", process.platform === "darwin"
     ? "接続済みですが、アクセシビリティの許可がないため計測を停止しています。\nシステム設定の「アクセシビリティ」で Visual Studio Code をオンにし、登録したファイルに戻って操作してください。"
@@ -195,6 +195,15 @@ function isLocalDesktop(): boolean {
   return vscode.env.uiKind === vscode.UIKind.Desktop && vscode.env.remoteName === undefined;
 }
 
+/** 登録ルールと同じ表記の絶対パスだけを渡し、Windows の共有・デバイスパスを除く。 */
+function isCodexFolderPath(path: string): boolean {
+  if (normalize(path) !== path) return false;
+  if (process.platform === "darwin") {
+    return isAbsolute(path) && !path.includes("\0") && (path === "/" || !path.endsWith("/"));
+  }
+  return process.platform === "win32" && /^[A-Za-z]:\\/.test(path) && !/[<>:"|?*\x00-\x1f]/.test(path.slice(3));
+}
+
 /** 前面のCodexに対応するフォルダーが一意のときだけ、本文や背面エディターを調べずに返す。 */
 function codexWorkspace(): CodexObservation {
   if (vscode.workspace.getConfiguration("timeinlay").get("trackCodex") !== true) {
@@ -209,7 +218,7 @@ function codexWorkspace(): CodexObservation {
     return { kind: "unavailable" };
   }
   const path = uri.fsPath;
-  if (!/^[A-Za-z]:\\/.test(path) || normalize(path) !== path || /[<>:"|?*\x00-\x1f]/.test(path.slice(3))) {
+  if (!isCodexFolderPath(path)) {
     return { kind: "unavailable" };
   }
   return { kind: "workspace", path };
@@ -249,7 +258,6 @@ class RecordingSession {
   private applicationShutdown = false;
   private desktopUnavailable = false;
   private sampled = false;
-  private readonly supportsCodex: boolean;
 
   /** 計測モードに応じたDBと対象を渡し、シェルを介さずに計測プロセスを起動する。 */
   constructor(executable: string, readonly options: RecordingOptions, private readonly automatic: boolean) {
@@ -258,7 +266,6 @@ class RecordingSession {
       : [process.platform === "win32" ? "record-windows" : "record",
         options.fixtures.database, options.fixtures.a, options.fixtures.b];
     const pullMode = process.platform === "win32" || options.kind === "catalog";
-    this.supportsCodex = process.platform === "win32" && options.kind === "catalog";
     if (pullMode) {
       args.push(String(process.ppid));
     }
@@ -272,7 +279,8 @@ class RecordingSession {
       ? spawn(executable, args, {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
-        ...(this.supportsCodex ? { env: {
+        // 専用照会に応答できることを通知し、計測の許可は照会ごとに設定から判定する。
+        ...(options.kind === "catalog" ? { env: {
           ...process.env, TIMEINLAY_VSCODE_CODEX: "1", TIMEINLAY_VSCODE_CODEX_STATUS: "1",
         } } : {}),
       })
@@ -452,7 +460,7 @@ class RecordingSession {
       vscode.window.tabGroups.onDidChangeTabs(notifyChange),
       vscode.window.tabGroups.onDidChangeTabGroups(notifyChange),
     ];
-    if (this.supportsCodex) {
+    if (this.options.kind === "catalog") {
       this.listeners.push(
         vscode.workspace.onDidChangeWorkspaceFolders(() => {
           this.clearCodexStatus();
@@ -519,8 +527,7 @@ class RecordingSession {
       }
       const message = readRecorderMessage(this.requestLine);
       this.requestLine = Buffer.alloc(0);
-      if (!message || this.desktopUnavailable || (message.kind !== "sample" && this.options.kind !== "catalog")
-        || ((message.kind === "codex_workspace" || message.kind === "codex_status") && !this.supportsCodex)) {
+      if (!message || this.desktopUnavailable || (message.kind !== "sample" && this.options.kind !== "catalog")) {
         this.failConnection();
         return;
       }
@@ -954,13 +961,12 @@ export function activate(context: vscode.ExtensionContext): void {
   deactivating = false;
   if ((process.platform === "win32" || process.platform === "darwin") && isLocalDesktop()) {
     windowMarker = createWindowMarker(windowKey());
-    context.subscriptions.push(windowMarker);
-    if (process.platform === "win32") {
-      context.subscriptions.push(
-        vscode.commands.registerCommand("timeinlay.enableCodex", () => setRecordingOption("trackCodex", true)),
-        vscode.commands.registerCommand("timeinlay.disableCodex", () => setRecordingOption("trackCodex", false)),
-      );
-    } else {
+    context.subscriptions.push(
+      windowMarker,
+      vscode.commands.registerCommand("timeinlay.enableCodex", () => setRecordingOption("trackCodex", true)),
+      vscode.commands.registerCommand("timeinlay.disableCodex", () => setRecordingOption("trackCodex", false)),
+    );
+    if (process.platform === "darwin") {
       context.subscriptions.push(vscode.commands.registerCommand("timeinlay.openMacAccessibility", openMacAccessibility));
     }
   }

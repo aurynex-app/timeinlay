@@ -21,10 +21,19 @@ pub(super) enum Event {
     },
 }
 
+/// 同じ前面の Codex で確認した状態だけを受け取る。文書やボタンの表示文字列は受け取らない。
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CodexSurface {
+    pub(super) prompt: bool,
+    pub(super) generating: bool,
+}
+
 /// Swiftが取得した入力の経過と、その基準となるシステムの単調時刻。
 #[derive(Clone, Copy)]
 pub(super) struct MacInputSample {
     pub(super) window_id: usize,
+    pub(super) codex: Option<CodexSurface>,
     generation: u64,
     tick: u32,
     age_ms: u32,
@@ -83,6 +92,7 @@ enum Message {
     Sample {
         sequence: NonZeroU64,
         window_id: NonZeroUsize,
+        codex: Option<CodexSurface>,
         generation: u64,
         tick: u32,
         age_ms: u32,
@@ -129,6 +139,7 @@ pub(super) fn read_event(input: &mut impl BufRead) -> io::Result<Option<Event>> 
         Message::Sample {
             sequence,
             window_id,
+            codex,
             generation,
             tick,
             age_ms,
@@ -137,6 +148,7 @@ pub(super) fn read_event(input: &mut impl BufRead) -> io::Result<Option<Event>> 
             sequence: sequence.get(),
             observation: Some(MacInputSample {
                 window_id: window_id.get(),
+                codex,
                 generation,
                 tick,
                 age_ms,
@@ -210,11 +222,44 @@ mod tests {
         };
         assert_eq!(sequence, 17);
         assert_eq!(sample.window_id, 123);
+        assert!(sample.codex.is_none());
         assert_eq!(sample.generation, 0);
         assert_eq!(sample.tick, u32::MAX);
         assert_eq!(sample.age_ms, 42);
         assert_eq!(sample.sampled_at_uptime_ms, u64::from(u32::MAX) + 42);
         assert!(read_event(&mut input)?.is_none());
+        Ok(())
+    }
+
+    /// 指示の内容や任意の項目をプロセス間に流さず、2つの真偽値だけを受理する。
+    #[test]
+    fn codex_sample_requires_both_flags_and_no_content() -> io::Result<()> {
+        let line = |state: &str| {
+            Cursor::new(format!(
+                "{{\"kind\":\"sample\",\"sequence\":1,\"window_id\":123,\"generation\":0,\"tick\":2,\"age_ms\":3,\"sampled_at_uptime_ms\":5,\"codex\":{state}}}\n"
+            ))
+        };
+        let Some(Event::Reply {
+            observation: Some(sample),
+            ..
+        }) = read_event(&mut line(r#"{"prompt":true,"generating":false}"#))?
+        else {
+            panic!("Codex の標本がありません");
+        };
+        assert_eq!(
+            sample.codex,
+            Some(CodexSurface {
+                prompt: true,
+                generating: false
+            })
+        );
+        for state in [
+            r#"{"prompt":true}"#,
+            r#"{"prompt":"text","generating":true}"#,
+            r#"{"prompt":true,"generating":false,"text":"private"}"#,
+        ] {
+            assert!(read_event(&mut line(state)).is_err());
+        }
         Ok(())
     }
 
@@ -226,6 +271,7 @@ mod tests {
         for (requested, sampled, received) in [(10_000, 10_100, 10_190), (10_030, 10_140, 10_160)] {
             let sample = MacInputSample {
                 window_id: 1,
+                codex: None,
                 generation: 0,
                 tick: 10_000,
                 age_ms: (sampled - 10_000) as u32,

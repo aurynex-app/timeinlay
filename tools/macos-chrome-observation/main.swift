@@ -23,6 +23,19 @@ private struct SampleResponse: Encodable {
     let tick: UInt32
     let age_ms: UInt32
     let sampled_at_uptime_ms: UInt64
+    let codex: CodexSurface?
+}
+
+/// VS Code に返す前面の種類と生成状態。ユーザーが入力した内容は取得しない。
+private struct CodexSurface: Encodable {
+    let prompt: Bool
+    let generating: Bool
+}
+
+/// 同じチャット内の入力欄とボタンの移動を、別の入力先への切り替えと区別する。
+private struct CodexFocus {
+    let document: AXUIElement
+    let prompt: Bool
 }
 
 /// 照合できなかった要求と、進行中の照会を失効させる変更通知を表す。
@@ -37,6 +50,8 @@ private struct Focus {
     let window: AXUIElement
     let editor: AXUIElement?
     let windowMarker: AXUIElement?
+    var codex: CodexFocus? = nil
+    var statusBar: AXUIElement? = nil
 
     /// 読み取りの前後で、窓・入力面・照合用の要素がすべて同じか確認する。
     func matches(_ other: Self) -> Bool {
@@ -45,6 +60,10 @@ private struct Focus {
         }
         if let editor, let otherEditor = other.editor,
            let windowMarker, let otherMarker = other.windowMarker {
+            if let codex, let otherCodex = other.codex {
+                return CFEqual(codex.document, otherCodex.document) && CFEqual(windowMarker, otherMarker)
+            }
+            guard codex == nil && other.codex == nil else { return false }
             return CFEqual(editor, otherEditor) && CFEqual(windowMarker, otherMarker)
         }
         return editor == nil && other.editor == nil && windowMarker == nil && other.windowMarker == nil
@@ -95,6 +114,7 @@ private final class ForegroundObservation: @unchecked Sendable {
     private let bundle: String
     private let launchDate: Date
     private let markerIdentifier: String?
+    private let supportsCodex: Bool
     private let systemAccessibility = AXUIElementCreateSystemWide()
     private var focusObserver: AXObserver?
     private var previousFocus: Focus?
@@ -127,6 +147,7 @@ private final class ForegroundObservation: @unchecked Sendable {
         self.bundle = bundle
         self.launchDate = launchDate
         self.markerIdentifier = windowKey.map { Self.windowMarkerPrefix + $0 }
+        self.supportsCodex = windowKey != nil && ProcessInfo.processInfo.environment["TIMEINLAY_VSCODE_CODEX"] == "1"
     }
 
     /// 公開のライフサイクル通知と照会の受信を、標準入力が閉じるまで監視する。
@@ -249,9 +270,16 @@ private final class ForegroundObservation: @unchecked Sendable {
         let appAccessibility = AXUIElementCreateApplication(application.processIdentifier)
         var observer: AXObserver?
         let reference = Unmanaged.passUnretained(self).toOpaque()
-        guard AXObserverCreate(application.processIdentifier, { _, _, _, context in
+        guard AXObserverCreate(application.processIdentifier, { _, element, notification, context in
             if let context {
-                Unmanaged<ForegroundObservation>.fromOpaque(context).takeUnretainedValue().invalidate()
+                let observer = Unmanaged<ForegroundObservation>.fromOpaque(context).takeUnretainedValue()
+                if notification as String == kAXFocusedUIElementChangedNotification,
+                   let previous = observer.previousFocus, previous.codex != nil,
+                   observer.canObserve(catalog: true), let current = observer.currentFocus(),
+                   let focused = current.editor, CFEqual(element, focused), previous.matches(current) {
+                    return
+                }
+                observer.invalidate()
             }
         }, &observer) == .success, let observer,
             AXObserverAddNotification(observer, appAccessibility, kAXFocusedWindowChangedNotification as CFString, reference) == .success,
@@ -298,13 +326,24 @@ private final class ForegroundObservation: @unchecked Sendable {
         guard let markerIdentifier,
               let editor = element(kAXFocusedUIElementAttribute as CFString, of: app),
               let editorWindow = element(kAXWindowAttribute as CFString, of: editor),
-              CFEqual(editorWindow, window), isCodeEditor(editor),
-              let workbench = editorWorkbench(for: editor, deadline: deadline)
+              CFEqual(editorWindow, window)
         else {
             return nil
         }
-        let marker = find(identifier: Self.statusBarIdentifier, in: workbench, deadline: deadline)
-            .flatMap { find(identifier: markerIdentifier, in: $0, deadline: deadline) }
+        let workbench: AXUIElement
+        let codex: CodexFocus?
+        if isCodeEditor(editor) {
+            guard let root = editorWorkbench(for: editor, deadline: deadline) else { return nil }
+            workbench = root
+            codex = nil
+        } else {
+            guard supportsCodex, let chat = codexWorkbench(for: editor, deadline: deadline) else { return nil }
+            workbench = chat.root
+            codex = chat.focus
+        }
+        let statusBar = confirmedStatusBar(in: workbench, chat: codex, deadline: deadline)
+            ?? find(identifier: Self.statusBarIdentifier, in: workbench, deadline: deadline)
+        let marker = statusBar.flatMap { find(identifier: markerIdentifier, in: $0, deadline: deadline) }
         let markerWindow = marker.flatMap { element(kAXWindowAttribute as CFString, of: $0) }
         guard let currentEditor = element(kAXFocusedUIElementAttribute as CFString, of: app),
               CFEqual(currentEditor, editor),
@@ -322,18 +361,123 @@ private final class ForegroundObservation: @unchecked Sendable {
         else {
             return nil
         }
-        return Focus(window: window, editor: editor, windowMarker: marker)
+        return Focus(window: window, editor: editor, windowMarker: marker, codex: codex, statusBar: statusBar)
+    }
+
+    /// 生成待ちの間は毎回作業画面全体を探索せず、同じ文書のステータスバーから
+    /// 今の作業画面まで親をたどり直す。窓固有の識別子は毎回その中で再照合する。
+    private func confirmedStatusBar(
+        in workbench: AXUIElement, chat: CodexFocus?, deadline: DispatchTime
+    ) -> AXUIElement? {
+        guard let chat, let previous = previousFocus,
+              let previousChat = previous.codex, CFEqual(chat.document, previousChat.document),
+              let bar = previous.statusBar, structure(of: bar)?.identifier == Self.statusBarIdentifier
+        else { return nil }
+        var node = bar
+        for _ in 0..<Self.maxFocusAncestors {
+            guard DispatchTime.now() < deadline,
+                  let parent = element(kAXParentAttribute as CFString, of: node) else { return nil }
+            if CFEqual(parent, workbench) { return bar }
+            guard let info = structure(of: parent), Self.workbenchContainers.contains(info.role),
+                  info.role != "AXWebArea", !info.identifier.hasPrefix(Self.workbenchPartPrefix) else { return nil }
+            node = parent
+        }
+        return nil
     }
 
     /// Monacoの二種類の入力面を、Electronが公開する固定DOMクラスで判別する。
     private func isCodeEditor(_ element: AXUIElement) -> Bool {
-        var classes: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, "AXDOMClassList" as CFString, &classes) == .success,
-              let classes = classes as? [String]
-        else {
-            return false
-        }
+        let classes = domClasses(element)
         return classes.contains("inputarea") || classes.contains("native-edit-context")
+    }
+
+    private func domClasses(_ node: AXUIElement) -> [String] {
+        var values: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, "AXDOMClassList" as CFString, &values) == .success else { return [] }
+        return values as? [String] ?? []
+    }
+
+    /// 固定のフレーム名と専用ボタンのラベルにだけ使用する。入力値や文書タイトルは照会しない。
+    private func hasLabel(_ node: AXUIElement, _ labels: String...) -> Bool {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, kAXDescriptionAttribute as CFString, &value) == .success,
+              let label = value as? String else { return false }
+        return labels.contains(label)
+    }
+
+    /// 内側の Web 文書、Codex のフレーム、VS Code の Webview、作業画面を順に照合する。
+    private func codexWorkbench(
+        for focused: AXUIElement, deadline: DispatchTime
+    ) -> (root: AXUIElement, focus: CodexFocus)? {
+        enum Step { case content, frame, webviewDocument, webview, overlay, workbench }
+        var step = Step.content
+        var current = focused
+        var document: AXUIElement?
+        var prompt = false
+        for depth in 0..<Self.maxFocusAncestors {
+            guard DispatchTime.now() < deadline, let node = structure(of: current) else { return nil }
+            if depth == 0 {
+                prompt = (node.role == "AXTextArea" || node.role == "AXTextField")
+                    && domClasses(focused).contains("ProseMirror")
+            }
+            if node.identifier == "active-frame" {
+                guard step == .frame, node.role == "AXGroup", hasLabel(current, "Codex") else { return nil }
+                step = .webviewDocument
+            } else if node.role == "AXWebArea" {
+                switch step {
+                case .content:
+                    document = current
+                    step = .frame
+                case .webviewDocument:
+                    step = .webview
+                case .workbench:
+                    guard let document else { return nil }
+                    return (current, CodexFocus(document: document, prompt: prompt))
+                default:
+                    return nil
+                }
+            } else if step == .webview, domClasses(current).contains("webview") {
+                step = .overlay
+            } else if step == .overlay, domClasses(current).contains("webview-overlay-content") {
+                step = .workbench
+            }
+            guard let parent = element(kAXParentAttribute as CFString, of: current) else { return nil }
+            current = parent
+        }
+        return nil
+    }
+
+    /// メッセージ履歴が長くても、文書末尾の入力欄側から件数と時間を制限して探索する。
+    private func generating(in document: AXUIElement, window: AXUIElement) -> Bool {
+        let deadline = DispatchTime.now() + .milliseconds(15)
+        var stack = [document]
+        let children = kAXChildrenAttribute as CFString
+        for _ in 0..<Self.maxSearchElements {
+            guard DispatchTime.now() < deadline, let node = stack.popLast() else { return false }
+            guard let info = structure(of: node) else { continue }
+            if info.role == "AXButton" {
+                guard domClasses(node).contains("size-token-button-composer"),
+                      hasLabel(node, "Stop", "停止"),
+                      let owner = element(kAXWindowAttribute as CFString, of: node), CFEqual(owner, window)
+                else { continue }
+                var attrs: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(
+                    node, [kAXEnabledAttribute, "AXHidden"] as CFArray, [], &attrs
+                ) == .success, let flags = attrs as? [Bool], flags == [true, false],
+                      DispatchTime.now() < deadline else { return false }
+                return true
+            }
+            if !CFEqual(node, document) && (info.role == "AXWebArea" || info.role == "AXStaticText"
+                || info.role == "AXTextArea" || info.role == "AXTextField") { continue }
+            var count = 0
+            guard AXUIElementGetAttributeValueCount(node, children, &count) == .success, count > 0 else { continue }
+            let limit = min(count, 32, Self.maxSearchElements - stack.count)
+            var values: CFArray?
+            guard limit > 0, AXUIElementCopyAttributeValues(node, children, count - limit, limit, &values) == .success,
+                  let nodes = values as? [AXUIElement] else { continue }
+            stack.append(contentsOf: nodes)
+        }
+        return false
     }
 
     /// フォーカスした入力面から、VS Codeのエディター領域を含む作業画面までたどる。
@@ -428,6 +572,11 @@ private final class ForegroundObservation: @unchecked Sendable {
         windowMarkerUnconfirmed = false
         let observedGeneration = generation
         let before = catalog && canObserve(catalog: true) && prepareFocusObserver() ? currentFocus() : nil
+        let codex = before.flatMap { focus in
+            focus.codex.map { chat in
+                CodexSurface(prompt: chat.prompt, generating: generating(in: chat.document, window: focus.window))
+            }
+        }
         guard (!catalog || before != nil), canObserve(catalog: catalog),
               let (input, nowMs) = InputBaseline.read(), canObserve(catalog: catalog),
               !catalog || (before.flatMap { previous in currentFocus().map { previous.matches($0) } } == true),
@@ -469,7 +618,8 @@ private final class ForegroundObservation: @unchecked Sendable {
             generation: observedGeneration,
             tick: UInt32(truncatingIfNeeded: baseline.lastInputMs),
             age_ms: ageMs,
-            sampled_at_uptime_ms: nowMs
+            sampled_at_uptime_ms: nowMs,
+            codex: codex
         ))
     }
 

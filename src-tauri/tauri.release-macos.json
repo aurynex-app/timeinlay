@@ -3,6 +3,10 @@
     "active": true,
     "targets": ["app", "dmg"],
     "icon": ["../target/release-sidecars/icons/icon.icns"],
+    "resources": {
+      "../LICENSE": "licenses/TimeInlay-MIT.txt",
+      "../target/release-sidecars/THIRD_PARTY_NOTICES.txt": "licenses/THIRD_PARTY_NOTICES.txt"
+    },
     "externalBin": [
       "../target/release-sidecars/timeinlay-prototype",
       "../target/release-sidecars/timeinlay-chrome-host",

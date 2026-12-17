@@ -1,4 +1,4 @@
-//! macOS版VS Codeの対象照会を前面・入力の確認で挟み、検証済みのファイルだけを案件へ記録する。
+//! macOS版VS Codeの対象照会を前面・入力の確認で挟み、ファイルまたはCodexの作業フォルダーを記録する。
 
 use std::fs;
 use std::io::{self, Write};
@@ -16,7 +16,7 @@ use timeinlay_prototype::report_preferences::read_idle_threshold_seconds;
 use timeinlay_prototype::target_rules::{RuleObservation, validate_local_path};
 use timeinlay_prototype::tracking::Tracker;
 
-use crate::macos_observer::MacObserver;
+use crate::macos_observer::{CodexSurface, MacObserver};
 use crate::window_input::WindowInput;
 use crate::{notify_desktop_wait, read_message, utc_millis, verify_catalog_file};
 
@@ -31,10 +31,35 @@ const LINK_ERROR: &str = "VS Codeとの案件計測の通信を確認できま�
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Response {
     File { sequence: u64, path: PathBuf },
+    Workspace { sequence: u64, path: PathBuf },
     Outside { sequence: u64 },
     Unavailable { sequence: u64 },
     EditorChanged {},
     Stop,
+}
+
+impl Response {
+    /// 前面の入力面と一致する種類に限り、別名を除いた通常ファイルまたはフォルダーを返す。
+    fn confirmed_path(self, codex: bool) -> Option<PathBuf> {
+        let candidate = match self {
+            Self::File { path, .. } if !codex => path,
+            Self::Workspace { path, .. } if codex => path,
+            _ => return None,
+        };
+        candidate
+            .to_str()
+            .filter(|path| validate_local_path(path))?;
+        let physical = fs::canonicalize(&candidate).ok()?;
+        if physical.as_os_str() != candidate.as_os_str() {
+            return None;
+        }
+        let valid = if codex {
+            physical.is_dir()
+        } else {
+            physical.is_file()
+        };
+        valid.then_some(physical)
+    }
 }
 
 /// タブまたはOSの状態変化で、照会中の対象を失効させる。
@@ -86,12 +111,87 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
-/// 現在確認しているウィンドウ・ファイルと、操作を再確認するための基準を保持する。
+/// 入力と、その時点でSwiftが同じ窓のCodexと確認した情報を対にする。
+#[derive(Clone, Copy)]
+struct Foreground {
+    input: WindowInput,
+    codex: Option<CodexSurface>,
+}
+
+impl Foreground {
+    fn sample(observer: &mut MacObserver, allow_codex: bool) -> Result<Option<Self>, Failure> {
+        let Some(input) = observer.sample().map_err(Failure::Connection)? else {
+            return Ok(None);
+        };
+        let codex = observer.codex();
+        // 未対応の拡張に新しい照会を送らず、背面のファイルにも計上しない。
+        Ok((allow_codex || codex.is_none()).then_some(Self { input, codex }))
+    }
+
+    /// 同じ入力面と世代で照合できた特徴だけを残す。入力時刻は照会前の標本を使う。
+    fn confirmed_with(self, after: Self) -> Option<Self> {
+        if !self.input.same_window(&after.input) {
+            return None;
+        }
+        let codex = match (self.codex, after.codex) {
+            (None, None) => None,
+            (Some(before), Some(after)) => Some(CodexSurface {
+                prompt: before.prompt && after.prompt,
+                generating: before.generating && after.generating,
+            }),
+            _ => return None,
+        };
+        Some(Self {
+            input: self.input,
+            codex,
+        })
+    }
+}
+
+/// 拡張には確認済みの状態名だけを送り、作業フォルダーや指示の内容は含めない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodexStatus {
+    Inactive,
+    Unconfirmed,
+    Ready,
+    Recording,
+    Generating,
+}
+
+impl CodexStatus {
+    fn confirmed(health: CatalogRecorderHealth, active: bool, generating: bool) -> Self {
+        match health {
+            CatalogRecorderHealth::Outside => Self::Inactive,
+            CatalogRecorderHealth::Idle => Self::Ready,
+            CatalogRecorderHealth::Healthy if !active => Self::Ready,
+            CatalogRecorderHealth::Healthy if generating => Self::Generating,
+            CatalogRecorderHealth::Healthy => Self::Recording,
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    fn send(self, output: &mut impl Write) -> Result<(), Failure> {
+        let state = match self {
+            Self::Inactive => "inactive",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Ready => "ready",
+            Self::Recording => "recording",
+            Self::Generating => "generating",
+        };
+        writeln!(output, r#"{{"kind":"codex_status","state":"{state}"}}"#)
+            .and_then(|()| output.flush())
+            .map_err(|_| Failure::Connection(LINK_ERROR))
+    }
+}
+
+/// 現在確認しているウィンドウ・対象と、操作を再確認するための基準を保持する。
 struct Session {
     tracker: Tracker,
     publisher: CatalogStatusPublisher,
     editor_revision: Arc<AtomicU64>,
-    confirmed: Option<(WindowInput, PathBuf)>,
+    confirmed: Option<(Foreground, PathBuf)>,
+    allow_codex: bool,
+    notify_codex: bool,
     input: InputGate,
     epoch: Instant,
     started_at: i64,
@@ -114,11 +214,17 @@ impl Session {
                 .map_err(
                     |_| "案件計測に接続できませんでした。TimeInlayを起動し、保存先と計測状態を確認してください。",
                 )?;
+        let allow_codex = std::env::var_os("TIMEINLAY_VSCODE_CODEX").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
         Ok(Self {
             tracker: Tracker::new_catalog(recording),
             publisher,
             editor_revision,
             confirmed: None,
+            allow_codex,
+            notify_codex: allow_codex
+                && std::env::var_os("TIMEINLAY_VSCODE_CODEX_STATUS").as_deref()
+                    == Some(std::ffi::OsStr::new("1")),
             input,
             epoch,
             started_at,
@@ -142,7 +248,7 @@ impl Session {
         let next_round = requested + PERIOD;
         let revision = observer.revision();
         let editor_revision = self.editor_revision.load(Ordering::Acquire);
-        let before = observer.sample().map_err(Failure::Connection)?;
+        let before = Foreground::sample(observer, self.allow_codex)?;
         if before.is_none() {
             self.invalidate()?;
             let health = observer
@@ -153,14 +259,24 @@ impl Session {
                 self.publisher.publish(health);
             }
         }
-        if writeln!(output, r#"{{"kind":"sample","sequence":{sequence}}}"#)
+        let codex = before.is_some_and(|sample| sample.codex.is_some());
+        let kind = if codex { "codex_workspace" } else { "sample" };
+        if writeln!(output, r#"{{"kind":"{kind}","sequence":{sequence}}}"#)
             .and_then(|()| output.flush())
             .is_err()
         {
             return Ok(Some(End::Disconnected));
         }
         let mut pending = true;
+        let mut status = self.notify_codex.then_some(if codex {
+            CodexStatus::Unconfirmed
+        } else {
+            CodexStatus::Inactive
+        });
         loop {
+            if !pending && let Some(state) = status.take() {
+                state.send(output)?;
+            }
             let wait_until = if pending { deadline } else { next_round };
             let wait = wait_until.saturating_duration_since(Instant::now());
             let event = match events.recv_timeout(wait) {
@@ -191,15 +307,19 @@ impl Session {
                     self.invalidate()?;
                     pending = false;
                 }
-                Event::Response(Response::File {
-                    sequence: reply,
-                    path,
-                }) if pending && reply == sequence => {
+                Event::Response(
+                    response @ (Response::File {
+                        sequence: reply, ..
+                    }
+                    | Response::Workspace {
+                        sequence: reply, ..
+                    }),
+                ) if pending && reply == sequence => {
                     let path = (before.is_some() && Instant::now() < deadline)
-                        .then(|| confirmed_path(path))
+                        .then(|| response.confirmed_path(codex))
                         .flatten();
                     let after = if before.is_some() && Instant::now() < deadline {
-                        observer.sample().map_err(Failure::Connection)?
+                        Foreground::sample(observer, self.allow_codex)?
                     } else {
                         None
                     };
@@ -220,14 +340,24 @@ impl Session {
                         return Ok(Some(End::AppShutdown));
                     }
                     let now = Instant::now();
-                    let confirmed = before.filter(|before| {
-                        now < deadline
-                            && observer.revision() == revision
-                            && after.is_some_and(|after| before.same_window(&after))
-                            && self.editor_revision.load(Ordering::Acquire) == editor_revision
-                    });
-                    let health = if let Some((before, path)) = confirmed.zip(path) {
-                        self.confirm(before, path, now)?
+                    let confirmed = before
+                        .zip(after)
+                        .and_then(|(before, after)| before.confirmed_with(after))
+                        .filter(|_| {
+                            now < deadline
+                                && observer.revision() == revision
+                                && self.editor_revision.load(Ordering::Acquire) == editor_revision
+                        });
+                    let health = if let Some((sample, path)) = confirmed.zip(path) {
+                        let health = self.confirm(sample, path, now)?;
+                        if let Some(surface) = sample.codex {
+                            status = self.notify_codex.then_some(CodexStatus::confirmed(
+                                health,
+                                self.tracker.has_active_catalog_interval(),
+                                surface.generating,
+                            ));
+                        }
+                        health
                     } else {
                         self.invalidate()?;
                         CatalogRecorderHealth::Healthy
@@ -242,7 +372,7 @@ impl Session {
                     self.invalidate()?;
                     let outside = matches!(event, Event::Response(Response::Outside { .. }));
                     let after = if outside || before.is_some() {
-                        observer.sample().map_err(Failure::Connection)?
+                        Foreground::sample(observer, self.allow_codex)?
                     } else {
                         None
                     };
@@ -251,9 +381,12 @@ impl Session {
                         && self.editor_revision.load(Ordering::Acquire) == editor_revision
                         && before
                             .zip(after)
-                            .is_some_and(|(prior, now)| prior.same_window(&now));
+                            .is_some_and(|(prior, now)| prior.confirmed_with(now).is_some());
                     let health = if window_confirmed && outside {
+                        status = self.notify_codex.then_some(CodexStatus::Inactive);
                         CatalogRecorderHealth::Outside
+                    } else if window_confirmed && codex {
+                        CatalogRecorderHealth::ConnectionError
                     } else {
                         CatalogRecorderHealth::Healthy
                     };
@@ -270,14 +403,14 @@ impl Session {
         &mut self,
         observer: &MacObserver,
         fallback: CatalogRecorderHealth,
-        file_reported: bool,
+        target_reported: bool,
         window_confirmed: bool,
     ) -> Result<(), Failure> {
         let health = observer
             .stopped_health()
             .map_err(Failure::Connection)?
             .filter(|health| {
-                file_reported || *health != CatalogRecorderHealth::VscodeWindowUnconfirmed
+                target_reported || *health != CatalogRecorderHealth::VscodeWindowUnconfirmed
             });
         if let Some(health) = health {
             self.publisher.publish(health);
@@ -289,33 +422,47 @@ impl Session {
         Ok(())
     }
 
-    /// 同じウィンドウとファイルを前回も確認した場合だけ、より新しい操作で計測を開始する。
+    /// 前回と同じ窓・対象を確認した後の操作でだけ開始する。生成待ちは既存の区間を延長できる。
     fn confirm(
         &mut self,
-        sample: WindowInput,
+        sample: Foreground,
         path: PathBuf,
         confirmed: Instant,
     ) -> rusqlite::Result<CatalogRecorderHealth> {
         let elapsed =
             i64::try_from(confirmed.duration_since(self.epoch).as_millis()).unwrap_or(i64::MAX);
         let at_utc_ms = self.started_at.saturating_add(elapsed);
-        let Some(input) = sample.confirmed_input(at_utc_ms, confirmed) else {
+        let Some(input) = sample.input.confirmed_input(at_utc_ms, confirmed) else {
             self.invalidate()?;
             return Ok(CatalogRecorderHealth::Healthy);
         };
-        if !self
-            .confirmed
-            .as_ref()
-            .is_some_and(|(prior, target)| prior.same_window(&sample) && target == &path)
-        {
+        if !self.confirmed.as_ref().is_some_and(|(prior, target)| {
+            prior.confirmed_with(sample).is_some() && target == &path
+        }) {
             self.invalidate()?;
         }
-        let decision = self.input.confirm(input);
-        let health = self.tracker.observe_catalog_sample(
-            at_utc_ms,
-            RuleObservation::VscodeFile(&path),
-            decision,
-        )?;
+        let observation = if sample.codex.is_some() {
+            RuleObservation::VscodeWorkspace(&path)
+        } else {
+            RuleObservation::VscodeFile(&path)
+        };
+        let generating = sample.codex.is_some_and(|surface| surface.generating);
+        let decision = self.input.confirm_with_activity(input, generating);
+        let prompt = sample.codex.is_some_and(|surface| surface.prompt)
+            && self
+                .confirmed
+                .as_ref()
+                .is_some_and(|(previous, _)| previous.codex.is_some_and(|surface| surface.prompt));
+        let health = if prompt
+            && decision.fresh
+            && let Some(at) = at_utc_ms.checked_sub(i64::from(input.age_ms))
+        {
+            self.tracker
+                .observe_catalog_input(at_utc_ms, observation, decision, at)?
+        } else {
+            self.tracker
+                .observe_catalog_sample(at_utc_ms, observation, decision)?
+        };
         self.confirmed = Some((sample, path));
         Ok(health)
     }
@@ -387,18 +534,6 @@ impl Session {
     }
 }
 
-/// 別名や確認不能なパスを案件IDと結び付けず、OSで同じ表記の通常ファイルに限定する。
-fn confirmed_path(candidate: PathBuf) -> Option<PathBuf> {
-    candidate
-        .to_str()
-        .filter(|path| validate_local_path(path))?;
-    let physical = fs::canonicalize(&candidate).ok()?;
-    if physical.as_os_str() != candidate.as_os_str() || !physical.is_file() {
-        return None;
-    }
-    Some(physical)
-}
-
 /// エディターの境界を保存前に検知できるよう、通知のキューが空く前に世代を進める。
 fn send_extension_event(sender: &SyncSender<Event>, revision: &AtomicU64, event: Event) -> bool {
     if matches!(
@@ -465,9 +600,181 @@ pub(super) fn record(
 
 #[cfg(test)]
 mod tests {
-    //! 照会の途中で発生したエディター切替と、通知キューの順序を確認する。
+    //! 架空の前面・操作と一時DBで、入力面の切替、計測の継続、通知の順序を確認する。
 
     use super::*;
+    use timeinlay_prototype::projects::{
+        ProjectCatalog, ProjectInput, ProjectStatus, RuleInput, RuleTarget,
+    };
+    use timeinlay_prototype::recording_control::DesktopRecordingConnection;
+    use timeinlay_prototype::recordings::RecordingSource;
+
+    #[test]
+    fn accepts_only_the_requested_surface_and_physical_path() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().canonicalize()?;
+        let text = folder.join("example.txt");
+        fs::write(&text, "")?;
+        let alias = folder.join("alias");
+        std::os::unix::fs::symlink(&folder, &alias)?;
+        let reply = |kind: &str, path: &Path| {
+            serde_json::from_value::<Response>(serde_json::json!({
+                "kind": kind, "sequence": 1, "path": path
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            reply("file", &text).confirmed_path(false).as_ref(),
+            Some(&text)
+        );
+        assert_eq!(
+            reply("workspace", &folder).confirmed_path(true).as_ref(),
+            Some(&folder)
+        );
+        assert!(reply("file", &text).confirmed_path(true).is_none());
+        assert!(reply("workspace", &folder).confirmed_path(false).is_none());
+        assert!(reply("file", &folder).confirmed_path(false).is_none());
+        assert!(reply("workspace", &text).confirmed_path(true).is_none());
+        assert!(reply("workspace", &alias).confirmed_path(true).is_none());
+        assert!(
+            reply("workspace", Path::new("relative"))
+                .confirmed_path(true)
+                .is_none()
+        );
+        assert!(
+            serde_json::from_str::<Response>(
+                r#"{"kind":"workspace","sequence":1,"path":"/example","prompt":"unexpected"}"#
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    /// テスト用のプロジェクトと本体の接続を作り、実際の作業記録とは分離する。
+    fn trial(
+        folder: &Path,
+    ) -> Result<(DesktopRecordingConnection, Session), Box<dyn std::error::Error>> {
+        let database = folder.join("trial.sqlite3");
+        let mut catalog = ProjectCatalog::open(&database)?;
+        let project = catalog.save_project(ProjectInput {
+            id: None,
+            name: "テスト".to_owned(),
+            status: ProjectStatus::Ongoing,
+            tracking_enabled: true,
+        })?;
+        catalog.save_rule(RuleInput {
+            id: None,
+            project_id: project.id,
+            target: RuleTarget::VscodeFolder {
+                path: folder.to_str().unwrap().to_owned(),
+            },
+        })?;
+        let desktop = DesktopRecordingConnection::publish(&database)?;
+        let mut session = Session::new(&database, &"1".repeat(32), Arc::new(AtomicU64::new(0)))?;
+        session.started_at = 0;
+        Ok((desktop, session))
+    }
+
+    fn chat(epoch: Instant, at: u32, tick: u32, prompt: bool, generating: bool) -> Foreground {
+        Foreground {
+            input: WindowInput {
+                window_id: 1,
+                generation: 0,
+                tick,
+                age_ms: at - tick,
+                sampled_at: epoch + Duration::from_millis(u64::from(at)),
+            },
+            codex: Some(CodexSurface { prompt, generating }),
+        }
+    }
+
+    #[test]
+    fn unsent_input_starts_at_the_first_confirmed_keystroke_and_ends_at_idle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().canonicalize()?;
+        let (_desktop, mut session) = trial(&folder)?;
+        for at in (1_000..=7_000).step_by(500) {
+            let tick = if at == 1_000 { 900 } else { 1_120 };
+            let sample = chat(session.epoch, at, tick, true, false);
+            session.confirm(sample, folder.clone(), sample.input.sampled_at)?;
+        }
+        assert!(!session.tracker.has_active_catalog_interval());
+        let records = CatalogRecording::list(&folder.join("trial.sqlite3"))?;
+        assert_eq!(records.len(), 1);
+        let entry = &records[0];
+        assert_eq!(entry.target.source, RecordingSource::Vscode);
+        assert!(entry.target.project_id.is_some());
+        assert_eq!(entry.target.key.as_deref(), folder.to_str());
+        assert_eq!(
+            (entry.started_at_utc_ms, entry.ended_at_utc_ms),
+            (1_120, 6_120)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn generating_extends_only_an_active_workspace_confirmed_before_and_after()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().canonicalize()?;
+        let (_desktop, mut session) = trial(&folder)?;
+        for at in (1_000..=13_000).step_by(500) {
+            let tick = if at < 2_000 { 500 } else { 2_000 };
+            let mut before = chat(session.epoch, at, tick, at <= 2_000, at != 2_000);
+            let mut after = before;
+            if at == 10_000 {
+                // 応答中に生成が止まった場合、最後の途中保存を超えて延長しない。
+                after.codex.as_mut().unwrap().generating = false;
+            }
+            if at >= 10_500 {
+                before.input.generation = 1;
+                after.input.generation = 1;
+            }
+            let sample = before.confirmed_with(after).unwrap();
+            let health = session.confirm(sample, folder.clone(), sample.input.sampled_at)?;
+            let active = session.tracker.has_active_catalog_interval();
+            assert_eq!(active, (2_000..10_000).contains(&at));
+            let status = CodexStatus::confirmed(health, active, sample.codex.unwrap().generating);
+            assert_eq!(
+                status,
+                match at {
+                    2_000 => CodexStatus::Recording,
+                    2_500..=9_500 => CodexStatus::Generating,
+                    _ => CodexStatus::Ready,
+                }
+            );
+        }
+        let records = CatalogRecording::list(&folder.join("trial.sqlite3"))?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].started_at_utc_ms, records[0].ended_at_utc_ms),
+            (2_000, 9_500)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_window_frame_or_editor_changes_and_sends_only_status() {
+        let before = chat(Instant::now(), 1_000, 900, true, true);
+        let mut other = before;
+        other.input.window_id += 1;
+        assert!(before.confirmed_with(other).is_none());
+        other = before;
+        other.input.generation += 1;
+        assert!(before.confirmed_with(other).is_none());
+        other = before;
+        other.codex = None;
+        assert!(before.confirmed_with(other).is_none());
+        assert!(other.confirmed_with(before).is_none());
+        assert!(other.confirmed_with(other).is_some());
+        let mut out = Vec::new();
+        assert!(CodexStatus::Generating.send(&mut out).is_ok());
+        assert_eq!(
+            out,
+            b"{\"kind\":\"codex_status\",\"state\":\"generating\"}\n"
+        );
+    }
 
     /// 照会応答がキューを占めていても、後に読み取った切替通知を先に失効判定へ反映する。
     #[test]
