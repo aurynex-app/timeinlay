@@ -93,9 +93,10 @@ make -f Makefile.mac debug CODE='"/Applications/Visual Studio Code.app/Contents/
 ### 署名と公開
 
 - ローカルでは macOS はアドホック署名、Windows は署名なしで作成します。
-- 公開版では macOS の Developer ID 署名と公証、Windows のコード署名を行う方針です。`TIMEINLAY_SIGNING_CONFIG` に [Tauriの署名設定](https://v2.tauri.app/reference/config/#bundleconfig)を含む追加設定ファイルを指定します。
+- v0.1.4 では本体のソースコードを公開し、GitHub Releases に VS Code の VSIX と Chrome の ZIP を添付します。リリース本文に、対象のソースと各 OS の `release-app` の手順を日英で記載します。ローカル用の DMG や EXE は添付しません。
+- 今後、本体の配布物を公開するときは macOS の Developer ID 署名と公証、Windows のコード署名を行う方針です。`TIMEINLAY_SIGNING_CONFIG` に [Tauriの署名設定](https://v2.tauri.app/reference/config/#bundleconfig)を含む追加設定ファイルを指定します。
 - Windows で署名を指定すると、今回生成した NSIS インストーラーの埋め込み署名を Authenticode で検証します。有効な署名を確認した場合のみ成功します。
-- 公証と公開は別工程です。初版では本体と両拡張を同じ GitHub Release にまとめる方針です。
+- macOS の公証はビルド後、DMG を公開する前に別途行います。
 - 公開前に、ソースと配布物に実際の作業記録、認証情報、署名用の秘密鍵、開発者のホームディレクトリ名が残っていないことを確認します。配布ビルドでは Rust が埋め込むソースパスの一部を `/build/` 以下の表記に置き換えます。
 
 導入方法は [README](README.md)、拡張の配布形式は [VS CodeのVSIX導入](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix) · [Chromeの展開済み拡張導入](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked) を参照してください。

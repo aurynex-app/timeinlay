@@ -21,6 +21,7 @@ In **集計** (Reports), select a green day to [see when you worked](#review-tot
 
 | Where are you starting? | Next step |
 |---|---|
+| I downloaded a v0.1.4 extension | [Build the desktop app](#build-from-source). Both extensions need it. |
 | I cloned the repository | [Build the app and extensions](#build-from-source) |
 | I have a DMG or Windows installer | [Install the desktop app](#install-the-desktop-app) |
 | I just opened TimeInlay | [Create a project and choose what to track](#create-a-project-and-choose-what-to-track) |
@@ -33,20 +34,20 @@ In **集計** (Reports), select a green day to [see when you worked](#review-tot
 
 ## Build from source
 
-Use **`release`** to build the desktop app and both extensions for your machine. If you already have the packages, [skip to installation](#install-the-desktop-app).
+**Version 0.1.4 includes the source code and the VS Code and Chrome extensions.** Build the desktop app locally. Use **`release-app`** if you already have the extensions or only use a terminal. Use **`release`** to build the app and both extensions together. If you already built the app, [skip to installation](#install-the-desktop-app).
 
 - **Both platforms** require Rust 1.89 or later, Cargo, Node.js 22 or later, npm, and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/). SQLite is bundled.
 - **macOS** requires the Xcode Command Line Tools, including `make`, `xcrun`, and the Swift compiler.
 - **Windows 11** requires the MSVC Build Tools. Run the commands in a **Developer Command Prompt** so that `nmake` is available.
 
-If you haven't cloned the repository yet, run these commands first.
+Download and extract the [v0.1.4 source ZIP](https://github.com/aurynex-app/timeinlay/archive/f1cc24bf9c1a7dfc45e4ca996665bb7eab271a90.zip) to match the extensions. To work with the latest code, clone the repository instead.
 
 ```sh
 git clone https://github.com/aurynex-app/timeinlay.git
 cd timeinlay
 ```
 
-From the repository root, run the command for your platform.
+Run the command for your platform in the folder containing `Makefile.mac` and `Makefile.windows`.
 
 | Goal | macOS | Windows 11 |
 |---|---|---|
