@@ -1,6 +1,11 @@
 # TimeInlay
 
-[日本語](README.md) · **English**
+[日本語](README.md) · **English** · [Changelog](CHANGELOG.md#english)
+
+[![MIT License](https://img.shields.io/badge/License-MIT-146153)](LICENSE)
+[![macOS and Windows 11](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2011-365f86)](#install-the-desktop-app)
+[![Rust 1.89 or later](https://img.shields.io/badge/Rust-1.89%2B-a24520)](#build-from-source)
+[![Tauri v2](https://img.shields.io/badge/Tauri-v2-117281)](#build-from-source)
 
 TimeInlay is an open-source desktop app for **macOS and Windows 11** that tracks time by project as you work in VS Code, Chrome, or a terminal.
 
@@ -9,6 +14,10 @@ Add your website folder to a project called *Website*, then connect VS Code. Whe
 Your [records stay on your device](#privacy-and-data-storage). No TimeInlay account or server is required. TimeInlay is available under the [MIT License](LICENSE).
 
 **The app and extensions currently use Japanese.** This guide includes the Japanese labels you'll see on screen alongside the English instructions.
+
+![TimeInlay's November calendar showing 106 hours, 45 minutes, and 31 seconds of work across 22 days](assets/screenshots/monthly-report.png)
+
+In **集計** (Reports), select a green day to [see when you worked](#review-totals-and-export-a-csv). All screenshots use fictional data.
 
 | Where are you starting? | Next step |
 |---|---|
@@ -93,6 +102,13 @@ A **project** groups your time. A **target** is a file, folder, or document whos
 For example, use `/Users/taro/work/site` on macOS or `C:\work\site` on Windows. Replace the example with the full path on your computer.
 
 > **Tracking a whole folder in VS Code?** The form defaults to a single file. Switch to **VS Code のフォルダー** before saving.
+
+<details>
+<summary>View a screenshot of three targets in the Website project</summary>
+
+![The Website project (サイト制作) with automatic tracking enabled for a VS Code folder, a terminal working directory, and a Google spreadsheet](assets/screenshots/projects.png)
+
+</details>
 
 On macOS, set up the permissions below. On Windows, go straight to [VS Code](#vs-code), [Chrome](#chrome), or [Terminal](#terminal).
 
@@ -200,6 +216,13 @@ In a pane that uses PSReadLine, run the command shown under **PowerShell で実�
 2. Leave that window in front and stop interacting with it for about six seconds. With the default settings, TimeInlay finalizes the entry after five seconds of inactivity.
 3. In TimeInlay, open **記録 → 確定済み** (Records → Finalized). Look for the project name, source, and duration.
 
+<details>
+<summary>View a screenshot of the running timer and finalized entries</summary>
+
+![Records showing elapsed time at the last checkpoint above finalized entries from VS Code, Chrome, and Terminal](assets/screenshots/records.png)
+
+</details>
+
 Even with multiple integrations connected, automatic tracking counts only one foreground target at a time. Locking the screen or putting the computer to sleep stops tracking. After you return, tracking resumes on your next interaction.
 
 ## Troubleshooting
@@ -255,6 +278,13 @@ Changing a target rule affects future tracking. To correct finalized entries, us
 1. Open **集計** (Reports), choose the start date, end date, and projects, then click **集計を更新** (Update report). The range includes the end date.
 2. In **日別の実作業時間** (Daily time worked), select a green day to see when you worked. Changing the calendar month leaves the report period unchanged. Open **区間明細** (Interval details) to inspect the underlying entries.
 3. Click **CSVを保存** (Save CSV) and choose a new filename. The CSV uses UTF-8 with a byte order mark (BOM) and includes time per project and total time worked.
+
+<details>
+<summary>View the daily timeline for November 26</summary>
+
+![A timeline and a list of start and end times for five work sessions totaling 6 hours, 27 minutes, and 50 seconds on November 26](assets/screenshots/daily-timeline.png)
+
+</details>
 
 Suppose you worked on Project A from 10:00 to 10:30 and Project B from 10:15 to 10:45. Each project gets **30 minutes**. Total time worked is **45 minutes** because the overlapping 15 minutes count once. Unassigned entries are excluded from both totals.
 
