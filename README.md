@@ -1,12 +1,21 @@
 # TimeInlay
 
-**日本語** · [English](README.en.md)
+**日本語** · [English](README.en.md) · [変更履歴](CHANGELOG.md#日本語)
+
+[![MIT ライセンス](https://img.shields.io/badge/License-MIT-146153)](LICENSE)
+[![対応 OS は macOS と Windows 11](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2011-365f86)](#本体をインストールする)
+[![Rust 1.89 以上](https://img.shields.io/badge/Rust-1.89%2B-a24520)](DEVELOPMENT.md#開発環境を準備する)
+[![Tauri v2](https://img.shields.io/badge/Tauri-v2-117281)](DEVELOPMENT.md#技術構成と検証状況)
 
 TimeInlay は、VS Code・Chrome・ターミナルでの作業時間をプロジェクトごとに記録する、macOS・Windows 11 向けのデスクトップアプリです。
 
 たとえば「サイト制作」に作業フォルダーを登録して VS Code を接続すると、その中のファイルを編集した時間が「サイト制作」に記録されます。作業のたびにタイマーを操作する必要はありません。
 
 作業記録は端末内に保存されます。利用を始める前に、[計測する情報と必要な権限](PRIVACY.md)を確認できます。TimeInlay は [MIT ライセンス](LICENSE)のオープンソースソフトウェアです。
+
+![TimeInlay の月間カレンダー。11 月は 22 日間で合計 106 時間 45 分 31 秒の作業を記録](assets/screenshots/monthly-report.png)
+
+「集計」で緑色の日付を選ぶと、[その日の作業時間帯](#期間を選んで集計する)を確認できます。画面例にはすべて架空のデータを使用しています。
 
 | いまの状況 | 次にすること |
 |---|---|
@@ -57,6 +66,13 @@ TimeInlay は、VS Code・Chrome・ターミナルでの作業時間をプロジ
 絶対パスには、実際に使うフォルダーの場所を先頭から入力します。たとえば Mac なら `/Users/taro/work/site`、Windows なら `C:\work\site` です。
 
 > VS Code でフォルダー全体を計測するときは、初期選択の「VS Code のファイル」を「VS Code のフォルダー」に変更してください。
+
+<details>
+<summary>画面例を見る（「サイト制作」に 3 つの計測対象を登録）</summary>
+
+![「プロジェクト・計測対象」で「サイト制作」を選択し、VS Code とターミナルの作業フォルダー、Google スプレッドシートを登録した状態](assets/screenshots/projects.png)
+
+</details>
 
 Mac では次の権限設定を済ませます。Windows では [VS Code](#vs-code-で計測する)・[Chrome](#chrome-で計測する)・[ターミナル](#ターミナルで計測する)から使いたいものを選んでください。
 
@@ -162,6 +178,13 @@ PSReadLine を使用しているペインでは、TimeInlay の「PowerShell で
 2. その画面のまま操作をやめ、初期設定なら 6 秒ほど待ちます。無操作が 5 秒続くと、その時点までの記録が確定します。
 3. TimeInlay の **「記録」→「確定済み」** を開きます。先ほどのプロジェクト名、計測元、作業時間が表示されれば成功です。
 
+<details>
+<summary>画面例を見る（計測中の経過時間と確定済みの記録）</summary>
+
+![「記録」の上部に計測中の経過時間、その下に VS Code、Chrome、ターミナルの確定済みの記録が並ぶ画面](assets/screenshots/records.png)
+
+</details>
+
 複数の連携を有効にしていても、自動計測するのは前面で操作している 1 件だけです。画面のロックやスリープでも計測が止まり、復帰後は新しい操作から再開します。
 
 ## 困ったときは
@@ -216,6 +239,13 @@ TimeInlay の「記録」→「計測元の設定」を開くと、連携ごと�
 1. 「集計」で開始日・終了日・プロジェクトを選び、「集計を更新」を押します。終了日も集計に含まれます。
 2. 「日別の実作業時間」で緑色の日を選ぶと、その日の作業時間帯を確認できます。カレンダーの月を変えても、集計期間は変わりません。「区間明細」で元の記録を確認できます。
 3. 「CSVを保存」を押し、新しいファイル名を指定します。CSV は UTF-8（BOM 付き）で、プロジェクト別の工数と実作業時間を出力します。
+
+<details>
+<summary>画面例を見る（カレンダーで 11 月 26 日を選択）</summary>
+
+![11 月 26 日に作業した 5 つの時間帯を示すタイムラインと開始・終了時刻の一覧。実作業時間は 6 時間 27 分 50 秒](assets/screenshots/daily-timeline.png)
+
+</details>
 
 たとえば A の記録が 10:00〜10:30、B が 10:15〜10:45 の場合、プロジェクト別工数はそれぞれ 30 分です。実作業時間は重なった 15 分を一度だけ数えるので **45 分** です。「未分類」はどちらの時間にも含まれません。
 
